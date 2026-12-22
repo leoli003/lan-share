@@ -595,6 +595,7 @@ class MainWindow(QWidget):
     error_sig = Signal(str)
     info_sig = Signal(str)
     update_avail_sig = Signal(dict)
+    update_done_sig = Signal(object, object)
 
     def __init__(self):
         super().__init__()
@@ -623,6 +624,7 @@ class MainWindow(QWidget):
         self.error_sig.connect(lambda m: _err(self, m))
         self.info_sig.connect(lambda m: _info(self, m))
         self.update_avail_sig.connect(self._show_update_available)
+        self.update_done_sig.connect(self._finish_update)
 
         QTimer.singleShot(0, self.refresh)
         QTimer.singleShot(700, self._dark_titlebar)
@@ -1136,8 +1138,11 @@ class MainWindow(QWidget):
             self._do_update(w)
 
     def _do_update(self, w: dict):
+        if self.busy:
+            return
         self.busy = True
         self._set_status(f"正在下载新版本 {w['version']}…")
+        log(f"update start download {w.get('version')}")
 
         def work():
             try:
@@ -1146,16 +1151,22 @@ class MainWindow(QWidget):
                     self.status_sig.emit(f"正在下载 {w['version']}  {pct:.0f}%")
                 tmp = download_and_verify(self.client, w, prog)
             except Exception as exc:  # noqa: BLE001
+                log(f"update download failed: {exc}")
                 self.busy = False
                 self.error_sig.emit(f"下载失败：{exc}")
                 return
             self._update_tmp = tmp
             self._update_info = w
-            QTimer.singleShot(0, lambda: self._finish_update(tmp, w))
+            log(f"update downloaded {w.get('version')} -> {tmp}")
+            # Emit a signal (queued into the GUI thread) instead of
+            # QTimer.singleShot: a QTimer created in this worker thread has
+            # no event loop and would never fire.
+            self.update_done_sig.emit(tmp, w)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _finish_update(self, tmp: str, w: dict):
+        log("update finish: applying")
         if not getattr(sys, "frozen", False):
             self.busy = False
             _info(self, f"已下载到：\n{tmp}\n\n（源码模式不会自动替换；打包成 exe 后即可自升级）")
