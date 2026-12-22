@@ -781,12 +781,9 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(20), dp(8), dp(20), dp(8));
-        EditText title = new EditText(this);
-        title.setHint("标题（可选）");
         EditText body = new EditText(this);
         body.setHint("内容");
         body.setMinLines(4);
-        box.addView(title);
         box.addView(body);
         new AlertDialog.Builder(this, R.style.DarkDialog)
                 .setTitle("新建文字")
@@ -794,7 +791,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("取消", null)
                 .setPositiveButton("发送", (d, w) -> {
                     String t = body.getText().toString().trim();
-                    if (!t.isEmpty()) postText(t, title.getText().toString().trim());
+                    if (!t.isEmpty()) postText(t, "");
                 })
                 .show();
     }

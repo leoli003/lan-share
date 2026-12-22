@@ -11,9 +11,9 @@ android {
         applicationId = "com.lanshare.app"
         minSdk = 24
         targetSdk = 35
-        // Overridable at build time: ./gradlew assembleRelease -PverCode=6 -PverName=1.5
-        versionCode = (project.findProperty("verCode") as String?)?.toIntOrNull() ?: 6
-        versionName = (project.findProperty("verName") as String?) ?: "1.5"
+        // Overridable at build time: ./gradlew assembleRelease -PverCode=7 -PverName=1.6
+        versionCode = (project.findProperty("verCode") as String?)?.toIntOrNull() ?: 7
+        versionName = (project.findProperty("verName") as String?) ?: "1.6"
     }
 
     compileOptions {

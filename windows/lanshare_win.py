@@ -935,9 +935,6 @@ class MainWindow(QWidget):
         v = QVBoxLayout(dlg)
         v.setContentsMargins(16, 16, 16, 16)
         v.setSpacing(8)
-        v.addWidget(QLabel("标题（可选）"))
-        title = QLineEdit()
-        v.addWidget(title)
         v.addWidget(QLabel("内容"))
         body = QTextEdit()
         v.addWidget(body, 1)
@@ -956,9 +953,8 @@ class MainWindow(QWidget):
             if not text:
                 _info(dlg, "内容不能为空")
                 return
-            t = title.text().strip()
             dlg.accept()
-            self._post_text(text, t)
+            self._post_text(text, "")
 
         send.clicked.connect(submit)
         dlg.exec()
