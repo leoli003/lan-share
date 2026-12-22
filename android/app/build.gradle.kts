@@ -12,8 +12,8 @@ android {
         minSdk = 24
         targetSdk = 35
         // Overridable at build time: ./gradlew assembleRelease -PverCode=3 -PverName=1.2
-        versionCode = (project.findProperty("verCode") as String?)?.toIntOrNull() ?: 2
-        versionName = (project.findProperty("verName") as String?) ?: "1.1"
+        versionCode = (project.findProperty("verCode") as String?)?.toIntOrNull() ?: 3
+        versionName = (project.findProperty("verName") as String?) ?: "1.2"
     }
 
     compileOptions {

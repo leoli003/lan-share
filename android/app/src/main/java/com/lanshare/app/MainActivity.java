@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -13,6 +15,11 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,12 +28,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -51,8 +58,18 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** lan-share Android client: list / download / delete + upload (also as a system share target). */
+/** lan-share Android client: list / download / delete / copy text + upload (also a system share target). */
 public class MainActivity extends Activity {
+
+    // ---- design tokens (modern dark) ------------------------------------
+    private static final int C_BG = 0xFF0E1116;
+    private static final int C_CARD = 0xFF171C24;
+    private static final int C_STROKE = 0xFF242C38;
+    private static final int C_TEXT = 0xFFEAF0F8;
+    private static final int C_SUB = 0xFF8A94A6;
+    private static final int C_ACCENT = 0xFF5B8CFF;
+    private static final int C_PURPLE = 0xFF8B5CF6;
+    private static final int C_FILL_TEXT = 0xFF0E1116;
 
     private final Api api = new Api();
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -73,8 +90,6 @@ public class MainActivity extends Activity {
         adapter = new ItemAdapter();
         ListView list = findViewById(android.R.id.list);
         list.setAdapter(adapter);
-        // Row-level listeners are attached in the adapter (more reliable than
-        // ListView.setOnItemClickListener on some OEM launchers).
         refresh();
         handleShare(getIntent());
     }
@@ -101,12 +116,13 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------ UI ------
     private View buildUi() {
-        int pad = dp(10);
+        final int pad = dp(14);
         final LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, pad);
-        // targetSdk 35+ draws edge-to-edge: keep content clear of status/navigation bars,
-        // otherwise the system bars overlay (and swallow touches on) the first row.
+        root.setBackgroundColor(C_BG);
+        root.setPadding(pad, pad, pad, dp(10));
+        // targetSdk 35+ draws edge-to-edge: keep content clear of status/navigation
+        // bars, otherwise the system bars overlay (and swallow touches on) the top.
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int l, t, r, b;
             if (Build.VERSION.SDK_INT >= 30) {
@@ -120,53 +136,127 @@ public class MainActivity extends Activity {
                 r = insets.getSystemWindowInsetRight();
                 b = insets.getSystemWindowInsetBottom();
             }
-            v.setPadding(pad + l, pad + t, pad + r, pad + b);
+            v.setPadding(pad + l, pad + t, pad + r, dp(10) + b);
             return insets;
         });
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        status = new TextView(this);
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        status.setText("正在连接…");
-        top.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button update = new Button(this);
-        update.setText("更新");
-        update.setOnClickListener(v -> checkUpdate());
-        top.addView(update);
-        Button refresh = new Button(this);
-        refresh.setText("刷新");
-        refresh.setOnClickListener(v -> refresh());
-        top.addView(refresh);
-        root.addView(top);
+        // ---- header ----
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
 
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        TextView appTitle = new TextView(this);
+        appTitle.setText("LanShare");
+        appTitle.setTextColor(C_TEXT);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 25);
+        appTitle.setTypeface(appTitle.getTypeface(), Typeface.BOLD);
+        appTitle.setLetterSpacing(-0.02f);
+        status = new TextView(this);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        status.setTextColor(C_SUB);
+        status.setText("正在连接…");
+        status.setPadding(0, dp(3), 0, 0);
+        titles.addView(appTitle);
+        titles.addView(status);
+        header.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView update = pill("更新", C_ACCENT, false);
+        update.setOnClickListener(v -> checkUpdate());
+        header.addView(update);
+        TextView refresh = pill("刷新", C_ACCENT, true);
+        refresh.setOnClickListener(v -> refresh());
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.leftMargin = dp(8);
+        header.addView(refresh, rlp);
+        root.addView(header);
+
+        // ---- list ----
         ListView list = new ListView(this);
         list.setId(android.R.id.list);
-        list.setDividerHeight(1);
+        list.setBackgroundColor(Color.TRANSPARENT);
+        list.setDivider(new ColorDrawable(Color.TRANSPARENT));
+        list.setDividerHeight(dp(10));
+        list.setClipToPadding(false);
+        list.setPadding(0, dp(12), 0, dp(4));
+        list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        list.setVerticalScrollBarEnabled(false);
         root.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // ---- bottom actions ----
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
-        bottom.setPadding(0, pad, 0, 0);
-        Button upload = new Button(this);
-        upload.setText("上传文件");
+        bottom.setPadding(0, dp(8), 0, 0);
+        TextView upload = bigButton("上传文件", true);
         upload.setOnClickListener(v -> pickFiles());
-        Button text = new Button(this);
-        text.setText("新建文字");
+        TextView text = bigButton("新建文字", false);
         text.setOnClickListener(v -> newTextDialog());
-        bottom.addView(upload, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bottom.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(50), 1f);
+        blp.rightMargin = dp(10);
+        bottom.addView(upload, blp);
+        bottom.addView(text, new LinearLayout.LayoutParams(0, dp(50), 1f));
         root.addView(bottom);
 
         TextView hint = new TextView(this);
-        hint.setText("点条目：下载 / 查看文字　长按：删除");
+        hint.setText("点条目查看 / 下载 · 长按更多操作");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        hint.setPadding(0, pad, 0, 0);
+        hint.setTextColor(0xFF5B6472);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, dp(8), 0, 0);
         root.addView(hint);
 
+        getWindow().setStatusBarColor(C_BG);
+        getWindow().setNavigationBarColor(C_BG);
         return root;
+    }
+
+    private GradientDrawable rounded(int fill, int radius, int strokeColor, int strokeW) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setCornerRadius(radius);
+        g.setColor(fill);
+        if (strokeW > 0) g.setStroke(strokeW, strokeColor);
+        return g;
+    }
+
+    private void applyRipple(View v, int radius) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            GradientDrawable mask = rounded(0xFFFFFFFF, radius, 0, 0);
+            v.setForeground(new RippleDrawable(
+                    ColorStateList.valueOf(0x33FFFFFF), null, mask));
+        }
+    }
+
+    private TextView pill(String text, int accent, boolean filled) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setTextColor(filled ? C_FILL_TEXT : accent);
+        b.setGravity(Gravity.CENTER);
+        b.setTypeface(b.getTypeface(), Typeface.BOLD);
+        b.setPadding(dp(16), dp(8), dp(16), dp(8));
+        b.setBackground(rounded(filled ? accent : Color.TRANSPARENT, dp(22), accent, dp(1)));
+        b.setClickable(true);
+        b.setFocusable(true);
+        applyRipple(b, dp(22));
+        return b;
+    }
+
+    private TextView bigButton(String text, boolean filled) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        b.setTextColor(filled ? Color.WHITE : C_ACCENT);
+        b.setGravity(Gravity.CENTER);
+        b.setTypeface(b.getTypeface(), Typeface.BOLD);
+        b.setBackground(rounded(filled ? C_ACCENT : C_CARD, dp(14), filled ? 0 : C_ACCENT, dp(1)));
+        b.setClickable(true);
+        b.setFocusable(true);
+        applyRipple(b, dp(14));
+        return b;
     }
 
     private int dp(int v) {
@@ -203,23 +293,50 @@ public class MainActivity extends Activity {
     }
 
     private void onItemTap(int position) {
-        android.util.Log.d("LanShare", "onItemTap " + position);
         if (position < 0 || position >= items.size()) return;
         JSONObject it = items.get(position);
         if ("text".equals(it.optString("kind"))) {
-            String text = it.optString("text");
-            new AlertDialog.Builder(this)
+            final String text = it.optString("text");
+            new AlertDialog.Builder(this, R.style.DarkDialog)
                     .setTitle(it.optString("name"))
                     .setMessage(text)
-                    .setPositiveButton("关闭", null)
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton("复制", (d, w) -> copyToClipboard(text))
                     .show();
         } else {
             confirmDownload(it);
         }
     }
 
+    private void showItemMenu(int position) {
+        if (position < 0 || position >= items.size()) return;
+        final JSONObject it = items.get(position);
+        final boolean isText = "text".equals(it.optString("kind"));
+        final List<String> actions = new ArrayList<>();
+        if (isText) actions.add("复制文字");
+        else actions.add("下载");
+        actions.add("删除");
+        final String[] arr = actions.toArray(new String[0]);
+        new AlertDialog.Builder(this, R.style.DarkDialog)
+                .setTitle(it.optString("name"))
+                .setItems(arr, (d, w) -> {
+                    String sel = arr[w];
+                    if (sel.equals("复制文字")) copyToClipboard(it.optString("text"));
+                    else if (sel.equals("下载")) confirmDownload(it);
+                    else if (sel.equals("删除")) confirmDelete(position);
+                })
+                .show();
+    }
+
+    private void copyToClipboard(String text) {
+        if (text == null) text = "";
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("LanShare", text));
+        Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
+    }
+
     private void confirmDownload(JSONObject it) {
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.DarkDialog)
                 .setTitle("下载")
                 .setMessage(it.optString("name"))
                 .setNegativeButton("取消", null)
@@ -278,7 +395,7 @@ public class MainActivity extends Activity {
     private void confirmDelete(int position) {
         if (position < 0 || position >= items.size()) return;
         JSONObject it = items.get(position);
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.DarkDialog)
                 .setTitle("删除")
                 .setMessage("确定删除「" + it.optString("name") + "」？\n删除后其他设备也将看不到。")
                 .setNegativeButton("取消", null)
@@ -408,7 +525,7 @@ public class MainActivity extends Activity {
                 setStatus(msg);
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
                 if (!failed.isEmpty()) {
-                    new AlertDialog.Builder(this)
+                    new AlertDialog.Builder(this, R.style.DarkDialog)
                             .setTitle("上传失败")
                             .setMessage(String.join("\n", failed))
                             .setPositiveButton("好", null)
@@ -443,7 +560,7 @@ public class MainActivity extends Activity {
     private void newTextDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(16), dp(8), dp(16), dp(8));
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
         EditText title = new EditText(this);
         title.setHint("标题（可选）");
         EditText body = new EditText(this);
@@ -451,7 +568,7 @@ public class MainActivity extends Activity {
         body.setMinLines(4);
         box.addView(title);
         box.addView(body);
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.DarkDialog)
                 .setTitle("新建文字")
                 .setView(box)
                 .setNegativeButton("取消", null)
@@ -511,7 +628,7 @@ public class MainActivity extends Activity {
         String msg = "发现新版本 " + ver + "（当前 " + myVersionName() + "）。";
         if (!notes.isEmpty()) msg += "\n\n" + notes;
         msg += "\n\n现在下载并安装？";
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, R.style.DarkDialog)
                 .setTitle("升级")
                 .setMessage(msg)
                 .setNegativeButton("取消", null)
@@ -626,6 +743,14 @@ public class MainActivity extends Activity {
                 : String.format(Locale.US, "%.1f %s", x, units[i]);
     }
 
+    private static class Holder {
+        LinearLayout card;
+        TextView badge;
+        TextView title;
+        TextView sub;
+        TextView chev;
+    }
+
     private class ItemAdapter extends BaseAdapter {
         @Override
         public int getCount() {
@@ -644,46 +769,85 @@ public class MainActivity extends Activity {
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            TextView title;
-            TextView sub;
-            if (convertView instanceof LinearLayout) {
-                row = (LinearLayout) convertView;
-                title = (TextView) row.getChildAt(0);
-                sub = (TextView) row.getChildAt(1);
-            } else {
-                row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(6), dp(8), dp(6), dp(8));
-                title = new TextView(MainActivity.this);
+            View v = convertView;
+            Holder h;
+            if (v == null || !(v.getTag() instanceof Holder)) {
+                h = new Holder();
+                LinearLayout card = new LinearLayout(MainActivity.this);
+                card.setOrientation(LinearLayout.HORIZONTAL);
+                card.setGravity(Gravity.CENTER_VERTICAL);
+                card.setPadding(dp(14), dp(13), dp(12), dp(13));
+                card.setBackground(rounded(C_CARD, dp(16), C_STROKE, dp(1)));
+                applyRipple(card, dp(16));
+
+                TextView badge = new TextView(MainActivity.this);
+                badge.setGravity(Gravity.CENTER);
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                card.addView(badge, new LinearLayout.LayoutParams(dp(42), dp(42)));
+
+                LinearLayout mid = new LinearLayout(MainActivity.this);
+                mid.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                mlp.leftMargin = dp(12);
+                mlp.rightMargin = dp(8);
+                TextView title = new TextView(MainActivity.this);
                 title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-                sub = new TextView(MainActivity.this);
+                title.setTextColor(C_TEXT);
+                title.setTypeface(title.getTypeface(), Typeface.BOLD);
+                title.setMaxLines(1);
+                title.setEllipsize(TextUtils.TruncateAt.END);
+                TextView sub = new TextView(MainActivity.this);
                 sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                sub.setTextColor(Color.GRAY);
-                row.addView(title);
-                row.addView(sub);
-                android.util.TypedValue tvAttr = new android.util.TypedValue();
-                if (MainActivity.this.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tvAttr, true)) {
-                    row.setBackgroundResource(tvAttr.resourceId);
-                }
+                sub.setTextColor(C_SUB);
+                sub.setPadding(0, dp(3), 0, 0);
+                sub.setMaxLines(1);
+                sub.setEllipsize(TextUtils.TruncateAt.END);
+                mid.addView(title);
+                mid.addView(sub);
+                card.addView(mid, mlp);
+
+                TextView chev = new TextView(MainActivity.this);
+                chev.setText("›");
+                chev.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+                chev.setTextColor(0xFF4A5260);
+                card.addView(chev, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                h.card = card;
+                h.badge = badge;
+                h.title = title;
+                h.sub = sub;
+                h.chev = chev;
+                card.setTag(h);
+                v = card;
+            } else {
+                h = (Holder) v.getTag();
             }
-            final int pos = position;
-            row.setClickable(true);
-            row.setOnClickListener(v -> onItemTap(pos));
-            row.setOnLongClickListener(v -> {
-                confirmDelete(pos);
-                return true;
-            });
+
             JSONObject it = items.get(position);
             boolean isText = "text".equals(it.optString("kind"));
-            title.setText((isText ? "📝 " : "📄 ") + it.optString("name"));
+            h.title.setText(it.optString("name"));
+            h.badge.setText(isText ? "📝" : "📄");
+            h.badge.setBackground(rounded(isText ? 0x338B5CF6 : 0x335B8CFF, dp(12), 0, 0));
             String when = "";
             try {
                 when = timeFmt.format(new Date((long) (it.optDouble("created_at") * 1000)));
             } catch (Exception ignored) {
             }
-            sub.setText(human(it.optLong("size")) + " · " + when + " · " + it.optString("src"));
-            return row;
+            String src = it.optString("src");
+            String meta = isText
+                    ? ("文字 · " + when + (src.isEmpty() ? "" : " · " + src))
+                    : (human(it.optLong("size")) + " · " + when + (src.isEmpty() ? "" : " · " + src));
+            h.sub.setText(meta);
+
+            final int pos = position;
+            v.setOnClickListener(x -> onItemTap(pos));
+            v.setOnLongClickListener(x -> {
+                showItemMenu(pos);
+                return true;
+            });
+            return v;
         }
     }
 }

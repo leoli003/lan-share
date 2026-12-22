@@ -30,7 +30,7 @@ APP_NAME = "LanShare"
 try:
     from _ver import VERSION  # single source of truth, bumped per release
 except Exception:  # pragma: no cover - only if the module is missing
-    VERSION = "1.1"
+    VERSION = "1.2"
 
 # Server addresses, tried in order.  LAN first, EasyTier second.
 SERVERS = ["192.168.1.88:8090", "10.91.66.88:8090"]
@@ -352,47 +352,107 @@ class App:
         self._refreshing = False
         self._last_version = ""
 
+        self._apply_theme(root)
         root.title(f"{APP_NAME} {VERSION}")
-        root.geometry("820x520")
-        root.minsize(640, 400)
+        root.geometry("900x580")
+        root.minsize(700, 440)
 
-        bar = ttk.Frame(root, padding=(8, 6))
-        bar.pack(fill="x")
-        self.status = tk.StringVar(value="正在查找服务端…")
-        ttk.Label(bar, textvariable=self.status).pack(side="left")
-        self.btn_refresh = ttk.Button(bar, text="刷新", command=self.refresh)
+        header = ttk.Frame(root, padding=(20, 16, 20, 4))
+        header.pack(fill="x")
+        ttk.Label(header, text="LanShare", style="Title.TLabel").pack(side="left")
+        self.btn_refresh = ttk.Button(header, text="刷新", style="Accent.TButton", command=self.refresh)
         self.btn_refresh.pack(side="right")
-        self.btn_update = ttk.Button(bar, text="检查更新", command=self.on_check_update)
-        self.btn_update.pack(side="right", padx=(0, 6))
+        self.btn_update = ttk.Button(header, text="更新", command=self.on_check_update)
+        self.btn_update.pack(side="right", padx=(0, 8))
 
+        sb = ttk.Frame(root, padding=(20, 0, 20, 10))
+        sb.pack(fill="x")
+        self.status = tk.StringVar(value="正在查找服务端…")
+        ttk.Label(sb, textvariable=self.status, style="Sub.TLabel").pack(side="left")
+
+        wrap = ttk.Frame(root, padding=(14, 0, 14, 6))
+        wrap.pack(fill="both", expand=True)
         cols = ("kind", "name", "size", "time", "src")
-        self.tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="browse")
+        self.tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse")
         for cid, text, width, anchor in (
-            ("kind", "类型", 56, "center"),
-            ("name", "名称", 420, "w"),
-            ("size", "大小", 90, "e"),
-            ("time", "时间", 110, "center"),
-            ("src", "来源", 60, "center"),
+            ("kind", "类型", 60, "center"),
+            ("name", "名称", 450, "w"),
+            ("size", "大小", 96, "e"),
+            ("time", "时间", 120, "center"),
+            ("src", "来源", 70, "center"),
         ):
             self.tree.heading(cid, text=text)
             self.tree.column(cid, width=width, anchor=anchor, stretch=(cid == "name"))
-        self.tree.pack(fill="both", expand=True, padx=8, pady=(0, 6))
+        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<Double-1>", lambda e: self.on_download())
 
-        btns = ttk.Frame(root, padding=(8, 0, 8, 8))
+        btns = ttk.Frame(root, padding=(14, 6, 14, 4))
         btns.pack(fill="x")
-        ttk.Button(btns, text="上传文件", command=self.on_upload).pack(side="left")
-        ttk.Button(btns, text="新建文字", command=self.on_new_text).pack(side="left", padx=6)
+        ttk.Button(btns, text="上传文件", style="Accent.TButton", command=self.on_upload).pack(side="left")
+        ttk.Button(btns, text="新建文字", command=self.on_new_text).pack(side="left", padx=8)
         ttk.Button(btns, text="下载 / 查看", command=self.on_download).pack(side="left")
-        ttk.Button(btns, text="删除", command=self.on_delete).pack(side="left", padx=6)
+        ttk.Button(btns, text="复制文字", command=self.on_copy_text).pack(side="left", padx=8)
+        ttk.Button(btns, text="删除", style="Danger.TButton", command=self.on_delete).pack(side="left")
 
-        self.log_hint = ttk.Label(root, text="提示：把文件直接拖到 LanShare.exe 图标上即可上传",
-                                  foreground="#666", padding=(10, 0, 10, 6))
-        self.log_hint.pack(fill="x")
+        ttk.Label(root, text="把文件直接拖到 LanShare.exe 图标上即可上传 · 双击条目下载 / 查看",
+                  style="Sub.TLabel", padding=(20, 0, 20, 12)).pack(fill="x")
 
         self.refresh()
         self.root.after(5000, self._auto_refresh)
         self.root.after(1500, self._auto_check_update)
+        self.root.after(60, self._dark_titlebar)
+
+    def _dark_titlebar(self):
+        try:
+            import ctypes
+            self.root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            v = ctypes.c_int(1)
+            for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new / legacy)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+        except Exception:
+            pass
+
+    def _apply_theme(self, root):
+        C_BG, C_CARD, C_TEXT, C_SUB, C_ACCENT = "#0E1116", "#171C24", "#EAF0F8", "#8A94A6", "#5B8CFF"
+        root.configure(bg=C_BG)
+        s = ttk.Style(root)
+        try:
+            s.theme_use("clam")
+        except tk.TclError:
+            pass
+        base = ("Segoe UI", 10)
+        s.configure(".", background=C_BG, foreground=C_TEXT, font=base)
+        s.configure("TFrame", background=C_BG)
+        s.configure("TLabel", background=C_BG, foreground=C_TEXT, font=base)
+        s.configure("Title.TLabel", background=C_BG, foreground=C_TEXT, font=("Segoe UI Semibold", 20))
+        s.configure("Sub.TLabel", background=C_BG, foreground=C_SUB, font=("Segoe UI", 9))
+        s.configure("TButton", background=C_CARD, foreground=C_TEXT, borderwidth=0,
+                    focusthickness=0, focuscolor=C_CARD, padding=(14, 8), font=base)
+        s.map("TButton", background=[("active", "#222A36"), ("pressed", "#2A333F")])
+        s.configure("Accent.TButton", background=C_ACCENT, foreground="#0E1116", borderwidth=0,
+                    focusthickness=0, focuscolor=C_ACCENT, padding=(16, 8),
+                    font=("Segoe UI Semibold", 10))
+        s.map("Accent.TButton", background=[("active", "#7AA0FF"), ("pressed", "#4A7BEE")],
+              foreground=[("active", "#0E1116"), ("pressed", "#0E1116")])
+        s.configure("Treeview", background=C_CARD, fieldbackground=C_CARD, foreground=C_TEXT,
+                    rowheight=36, borderwidth=0, font=base)
+        s.map("Treeview", background=[("selected", C_ACCENT)], foreground=[("selected", "#0E1116")])
+        s.configure("Treeview.Heading", background="#12161C", foreground="#9AA6B8", relief="flat",
+                    font=("Segoe UI", 9, "bold"), padding=(8, 9))
+        s.map("Treeview.Heading", background=[("active", "#1B212B")])
+        s.configure("Vertical.TScrollbar", background=C_CARD, troughcolor=C_BG,
+                    borderwidth=0, arrowcolor=C_SUB)
+        s.configure("TScrollbar", background=C_CARD, troughcolor=C_BG, bordercolor=C_BG,
+                    darkcolor=C_CARD, lightcolor=C_CARD, arrowcolor=C_SUB, relief="flat")
+        s.map("TScrollbar", background=[("active", "#222A36")])
+        s.configure("Danger.TButton", background=C_CARD, foreground="#FF6B6B", borderwidth=0,
+                    focusthickness=0, focuscolor=C_CARD, padding=(14, 8), font=base)
+        s.map("Danger.TButton", background=[("active", "#3A2328"), ("pressed", "#4A2A31")],
+              foreground=[("active", "#FF8A8A")])
 
     # -- helpers ----------------------------------------------------------
     def _set_status(self, text: str):
@@ -419,7 +479,7 @@ class App:
         for it in items:
             iid = self.tree.insert("", "end", values=(
                 "文字" if it["kind"] == "text" else "文件",
-                it["name"],
+                ("📝 " if it["kind"] == "text" else "📄 ") + it["name"],
                 human_size(it.get("size")),
                 fmt_time(it["created_at"]),
                 it.get("src") or "",
@@ -614,6 +674,19 @@ class App:
         ttk.Button(row, text="发送", command=submit).pack(side="right")
         ttk.Button(row, text="取消", command=win.destroy).pack(side="right", padx=6)
 
+    def on_copy_text(self):
+        it = self._selected()
+        if not it:
+            messagebox.showinfo(APP_NAME, "先选中一条")
+            return
+        if it["kind"] != "text":
+            messagebox.showinfo(APP_NAME, "这条不是文字，无法复制内容")
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(it.get("text") or "")
+        self.root.update_idletasks()
+        self._set_status("已复制文字到剪贴板")
+
     def on_download(self):
         it = self._selected()
         if not it:
@@ -643,11 +716,26 @@ class App:
     def _show_text(self, it: dict):
         win = tk.Toplevel(self.root)
         win.title(it["name"])
-        win.geometry("560x420")
-        box = tk.Text(win, wrap="word")
-        box.pack(fill="both", expand=True, padx=8, pady=8)
-        box.insert("1.0", it.get("text") or "")
+        win.geometry("620x480")
+        win.configure(bg="#0E1116")
+        win.transient(self.root)
+        text = it.get("text") or ""
+        box = tk.Text(win, wrap="word", bg="#171C24", fg="#EAF0F8", insertbackground="#EAF0F8",
+                      relief="flat", padx=14, pady=12, font=("Segoe UI", 11))
+        box.insert("1.0", text)
         box.configure(state="disabled")
+        box.pack(fill="both", expand=True, padx=12, pady=(12, 8))
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update_idletasks()
+            self._set_status("已复制文字到剪贴板")
+
+        row = ttk.Frame(win, padding=(12, 0, 12, 12))
+        row.pack(fill="x")
+        ttk.Button(row, text="复制", style="Accent.TButton", command=copy).pack(side="right")
+        ttk.Button(row, text="关闭", command=win.destroy).pack(side="right", padx=8)
 
     def on_delete(self):
         it = self._selected()
