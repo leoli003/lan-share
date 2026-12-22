@@ -21,7 +21,7 @@ try {
         Set-Content -LiteralPath $verFile -Value "VERSION = `"$Version`"" -Encoding UTF8
         Write-Host "Building version $Version"
     }
-    & $Python -m pip install --quiet pyinstaller
+    & $Python -m pip install --quiet pyinstaller PySide6-Essentials
     & $Python -m PyInstaller --onefile --windowed --name LanShare `
         --distpath $OutDir --workpath build --specpath . --noconfirm `
         (Join-Path $here "lanshare_win.py")
