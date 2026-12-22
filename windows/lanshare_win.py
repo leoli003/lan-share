@@ -25,7 +25,7 @@ import traceback
 import urllib.parse
 
 from PySide6.QtCore import Qt, Signal, QTimer, QPoint, QPointF, QRectF
-from PySide6.QtGui import QFont, QCursor, QAction, QColor, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QFont, QCursor, QAction, QColor, QPainter, QPen, QPolygonF, QIcon
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QFrame, QLineEdit, QTextEdit, QDialog, QMessageBox,
@@ -42,6 +42,12 @@ except Exception:  # pragma: no cover - only if the module is missing
 SERVERS = ["192.168.1.88:8090", "10.91.66.88:8090"]
 PROBE_TIMEOUT = 1.5
 CHUNK = 512 * 1024
+
+def resource_path(name: str) -> str:
+    """Path to a bundled resource, works both from source and one-file exe."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
 
 LOG_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "LanShare")
 LOG_FILE = os.path.join(LOG_DIR, "client.log")
@@ -1269,6 +1275,12 @@ def main(argv: list[str]) -> int:
         app.setStyle("Fusion")
         app.setStyleSheet(QSS)
         app.setApplicationName(APP_NAME)
+        try:
+            _ico = QIcon(resource_path("lanshare.ico"))
+            if not _ico.isNull():
+                app.setWindowIcon(_ico)
+        except Exception:
+            pass
         try:
             app.setFont(QFont("Segoe UI", 10))
         except Exception:

@@ -22,7 +22,9 @@ try {
         Write-Host "Building version $Version"
     }
     & $Python -m pip install --quiet pyinstaller PySide6-Essentials
+    $ico = Join-Path $here "lanshare.ico"
     & $Python -m PyInstaller --onefile --windowed --name LanShare `
+        --icon $ico --add-data "$ico;." `
         --distpath $OutDir --workpath build --specpath . --noconfirm `
         (Join-Path $here "lanshare_win.py")
     Write-Host "Done -> $(Join-Path $repo (Join-Path $OutDir 'LanShare.exe'))"

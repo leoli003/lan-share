@@ -46,6 +46,7 @@ deploy/install.sh           把服务端装成 systemd --user 服务
 deploy/lan-share.service.in 服务单元模板
 deploy/publish.py           把客户端构建产物发布到 dist/ 并生成/更新 manifest.json
 windows/_ver.py             Windows 客户端版本号（单一来源）
+windows/lanshare.ico        应用图标（与安卓 App 同款：蓝底向上箭头）
 windows/build_exe.ps1       一键打包 exe（可 -Version 指定版本；依赖 PySide6-Essentials）
 ```
 
