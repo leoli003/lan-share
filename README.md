@@ -1,0 +1,155 @@
+# lan-share
+
+局域网「文件 / 文字投放箱」。
+
+服务端跑在一台常开机器上（本项目部署在一台 WSL2 上，监听 `0.0.0.0:8090`）；
+Windows 和 Android 两个客户端都能**上传、查看（最新在前）、下载、删除**。
+
+没有网页界面，没有账号口令，没有大小限制——就是自用够用。
+
+```
+┌────────────┐        HTTP         ┌──────────────────┐
+│ Windows exe│ ──────────────────▶ │                  │
+└────────────┘                     │  lan-share 服务端 │  SQLite + 文件目录
+┌────────────┐        HTTP         │  0.0.0.0:8090    │  ./data/share.db
+│ Android App│ ──────────────────▶ │                  │  ./data/files/
+└────────────┘                     └──────────────────┘
+```
+
+## 功能
+
+| | Windows 客户端 | Android App |
+|---|---|---|
+| 上传文件 | **把文件拖到 `LanShare.exe` 图标上即上传**；也可打开窗口点「上传文件」 | 任意 App 的「分享」→ 选 LanShare；也可点「上传文件」 |
+| 发送文字 | 窗口里「新建文字」 | 「新建文字」，或从别的 App 分享纯文本过来 |
+| 查看列表 | 双击 exe 打开窗口，最新在前 | 打开 App，最新在前 |
+| 下载 | 窗口里调 `--fetch <id>` 或客户端 API | 点条目 → 下载到系统「下载」目录 |
+| 删除 | 窗口里选中删除 | 长按条目 → 删除 |
+
+- 列表按时间倒序（最新在最前）。
+- 文件走分片上传（客户端 512 KiB / 1 MiB 一块），大文件和断网重试都不容易半途而废。
+- 客户端里写死了两个服务端地址，启动时按顺序探测，谁先应答就用谁：
+  - `192.168.1.88:8090`（家里局域网）
+  - `10.91.66.88:8090`（EasyTier 虚拟局域网，不在家时用）
+
+## 目录结构
+
+```
+server/lanshare_server.py   服务端（纯 Python 标准库 + SQLite，无第三方依赖）
+windows/lanshare_win.py     Windows 客户端（纯标准库 + tkinter）
+android/                    Android 客户端（纯 Java，无 AndroidX/Compose）
+deploy/install.sh           把服务端装成 systemd --user 服务
+deploy/lan-share.service.in 服务单元模板
+```
+
+## 服务端
+
+要求：Python 3.8+，无第三方包。
+
+```bash
+# 直接跑（前台）
+python3 server/lanshare_server.py --host 0.0.0.0 --port 8090 --data-dir ./data
+
+# 装成用户级 systemd 服务（开机自启，推荐）
+bash deploy/install.sh 8090
+systemctl --user status lan-share.service
+curl -sS http://127.0.0.1:8090/api/health
+```
+
+数据都在 `--data-dir` 下：`share.db`（元数据）+ `files/`（文件本体）。
+备份就是打包这个目录。
+
+### HTTP 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 健康检查 |
+| GET | `/api/items?limit=N` | 列表，`created_at` 倒序 |
+| POST | `/api/upload` | 单请求上传，原始字节放进 body，文件名放 `X-Filename` 头 |
+| POST | `/api/uploads` | 分片上传第 0 步：`{name,size,mime,src}` → `{id,chunk_size}` |
+| PUT | `/api/uploads/<id>?offset=N` | 上传一块（body 为原始字节） |
+| POST | `/api/uploads/<id>/complete` | 合并分片 |
+| DELETE | `/api/uploads/<id>` | 放弃一次分片上传 |
+| POST | `/api/text` | 新建文字：`{text,title,src}` |
+| GET | `/api/items/<id>/download` | 下载文件 |
+| DELETE | `/api/items/<id>` | 删除条目（同时删磁盘文件） |
+
+## Windows 客户端
+
+源码 `windows/lanshare_win.py`，用 Python 3 直接跑，或打包成单文件 exe：
+
+```powershell
+pip install pyinstaller
+pyinstaller --onefile --windowed --name LanShare --distpath dist --workpath build --specpath . windows\lanshare_win.py
+```
+
+用法：
+
+- **拖文件到 `LanShare.exe` 图标上** → 后台上传，完成后退出（可多选一起拖）。
+- 双击 `LanShare.exe` → 打开列表窗口：看列表、刷新、上传、新建文字、下载、删除。
+- 日志写在 `%LOCALAPPDATA%\LanShare\client.log`。
+
+## Android 客户端
+
+纯 Java，无 AndroidX / Compose，构建产物很小（600 KB 左右）。
+
+```bash
+cd android
+# 需要 JDK 17+ 与 Android SDK（platform 36/37、build-tools）
+echo "sdk.dir=/path/to/android-sdk" > local.properties
+JAVA_HOME=/path/to/jdk ./gradlew assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+- 从微信 / QQ / 相册 等任意 App「分享」到 LanShare 即可上传（支持多文件分享）。
+- 分享纯文本会存成一条「文字」条目。
+- 下载的文件进系统「下载」目录。
+- release 版本用 debug 密钥签名，方便直接侧载自用；要正式发布请换自己的 keystore。
+
+## 局域网访问与防火墙（重要）
+
+服务端只要绑 `0.0.0.0` 就能被同网段访问，但 Windows 主机这层还有防火墙：
+
+1. **标准 Windows 防火墙**（管理员 PowerShell）：
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "LanShare 8090 TCP" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8090 -Profile Any
+   ```
+
+2. **WSL2 镜像网络模式下还有 Hyper-V 防火墙**，这才是拦住局域网流量的那层。
+   现象：本机和 WSL 里都能访问，别的设备 ping 得通但连端口超时。
+
+   ```powershell
+   New-NetFirewallHyperVRule -Name "LanShare 8090" -DisplayName "LanShare 8090" -Direction Inbound -Action Allow -LocalPorts 8090
+   ```
+
+3. 如果 Windows 主机自己也要用 `192.168.x.x` 这个地址（而不是 127.0.0.1）访问 WSL 里的服务，
+   `%USERPROFILE%\.wslconfig` 里加：
+
+   ```ini
+   [wsl2]
+   networkingMode=mirrored
+   [experimental]
+   hostAddressLoopback=true
+   ```
+
+   改完在 Windows 执行 `wsl --shutdown` 再重开。
+
+## 换机器 / 重装后恢复
+
+1. 装 Python3，`git clone` 本仓库。
+2. 恢复 `data/` 目录（`share.db` + `files/`）。
+3. `bash deploy/install.sh 8090`，确认 `curl http://127.0.0.1:8090/api/health`。
+4. 按上面「防火墙」建两条允许规则。
+5. 客户端：Windows 用 Release 里的 exe；Android 用 Release 里的 apk（或自行 `gradlew assembleRelease`）。
+
+## 已知限制
+
+- **无鉴权**：任何能连到这个端口的人都能上传/下载/删除。只应放在可信局域网（或 EasyTier 私有网）里。
+- **明文 HTTP**：局域网内自用，未上 TLS。
+- 服务端地址写死在客户端源码里（`Api.java` 的 `SERVERS`、`lanshare_win.py` 的 `SERVERS`）；换网段要改这两处并重新构建。
+
+## License
+
+MIT

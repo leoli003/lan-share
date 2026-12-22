@@ -1,0 +1,21 @@
+# server runtime data (files, sqlite db, temp uploads)
+/data/
+
+# python
+__pycache__/
+*.pyc
+
+# windows client build output
+/windows/build/
+/windows/dist/
+
+# android build output
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/.idea/
+
+# os
+.DS_Store
+Thumbs.db
