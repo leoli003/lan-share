@@ -24,8 +24,8 @@ import time
 import traceback
 import urllib.parse
 
-from PySide6.QtCore import Qt, Signal, QTimer, QPoint
-from PySide6.QtGui import QFont, QCursor, QAction
+from PySide6.QtCore import Qt, Signal, QTimer, QPoint, QPointF, QRectF
+from PySide6.QtGui import QFont, QCursor, QAction, QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QFrame, QLineEdit, QTextEdit, QDialog, QMessageBox,
@@ -400,6 +400,10 @@ QMenu::item { padding: 8px 22px; border-radius: 6px; }
 QMenu::item:selected { background: #5B8CFF; color: #0B0F16; }
 QProgressBar { background: #171C24; border: none; border-radius: 6px; height: 8px; }
 QProgressBar::chunk { background: #5B8CFF; border-radius: 6px; }
+QPushButton#tick { background: #10151C; border: 1px solid #334052; border-radius: 7px;
+    padding: 0; color: #0B0F16; font-size: 9pt; font-weight: 700; }
+QPushButton#tick:hover { border-color: #5B8CFF; }
+QPushButton#tick:checked { background: #5B8CFF; border-color: #5B8CFF; color: #0B0F16; }
 """
 
 
@@ -467,12 +471,57 @@ def _meta(it: dict) -> str:
     return "  ·  ".join(parts)
 
 
+class TickBox(QPushButton):
+    """Small rounded checkbox drawn by hand (no glyph/font dependency)."""
+
+    def __init__(self, checked: bool = False):
+        super().__init__()
+        self.setObjectName("tick")
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFixedSize(24, 24)
+        self.setCursor(QCursor(Qt.PointingHandCursor))
+        self.setStyleSheet("background: transparent; border: none;")
+        self._hover = False
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+        super().leaveEvent(e)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(1.5, 1.5, self.width() - 3, self.height() - 3)
+        if self.isChecked():
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#5B8CFF"))
+            p.drawRoundedRect(r, 7, 7)
+            pen = QPen(QColor("#0B0F16"), 2.4)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline(QPolygonF([QPointF(6.9, 12.5), QPointF(10.5, 16.1), QPointF(17.3, 8.5)]))
+        else:
+            p.setPen(QPen(QColor("#5B8CFF" if self._hover else "#334052"), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r, 7, 7)
+        p.end()
+
+
 class Card(QFrame):
     clicked = Signal(str)
     activated = Signal(str)
     context = Signal(str, object)
+    toggled = Signal(str, bool)
 
-    def __init__(self, it: dict):
+    def __init__(self, it: dict, check_mode: bool = False, checked: bool = False):
         super().__init__()
         self.item = it
         self.setObjectName("card")
@@ -483,6 +532,11 @@ class Card(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 12, 12, 12)
         lay.setSpacing(12)
+
+        self.check = TickBox(checked)
+        self.check.setVisible(check_mode)
+        self.check.toggled.connect(lambda on: self.toggled.emit(self.item["id"], on))
+        lay.addWidget(self.check)
 
         is_text = it.get("kind") == "text"
         badge = QLabel("📝" if is_text else "📄")
@@ -503,9 +557,18 @@ class Card(QFrame):
         col.addWidget(meta)
         lay.addLayout(col, 1)
 
-        chev = QLabel("›")
-        chev.setObjectName("chev")
-        lay.addWidget(chev)
+        self.chev = QLabel("›")
+        self.chev.setObjectName("chev")
+        self.chev.setVisible(not check_mode)
+        lay.addWidget(self.chev)
+
+    def set_check_mode(self, on: bool, checked: bool | None = None):
+        self.chev.setVisible(not on)
+        self.check.blockSignals(True)
+        if checked is not None:
+            self.check.setChecked(checked)
+        self.check.blockSignals(False)
+        self.check.setVisible(on)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -533,6 +596,8 @@ class MainWindow(QWidget):
         self.items: list[dict] = []
         self.cards: dict[str, Card] = {}
         self.selected_id = None
+        self.select_mode = False
+        self.checked: set[str] = set()
         self.busy = False
         self._refreshing = False
         self._last_sig = ""
@@ -617,17 +682,19 @@ class MainWindow(QWidget):
         self.btn_dl.clicked.connect(self.on_download)
         self.btn_copy = QPushButton("复制文字")
         self.btn_copy.clicked.connect(self.on_copy_text)
+        self.btn_sel = QPushButton("全选")
+        self.btn_sel.clicked.connect(self.on_toggle_select_all)
         b_del = QPushButton("删除")
         b_del.setObjectName("danger")
         b_del.clicked.connect(self.on_delete)
-        for b in (self.btn_upload, b_new, self.btn_dl, self.btn_copy, b_del):
+        for b in (self.btn_upload, b_new, self.btn_dl, self.btn_copy, self.btn_sel, b_del):
             b.setMinimumHeight(36)
             b.setCursor(QCursor(Qt.PointingHandCursor))
             brow.addWidget(b)
         brow.addStretch(1)
         root.addLayout(brow)
 
-        hint = QLabel("拖文件到窗口内即可上传 · 双击条目下载 / 查看 · 右键更多操作")
+        hint = QLabel("拖文件到窗口内即可上传 · 双击条目下载 / 查看 · 右键更多操作 · 点「全选」勾选批量删除")
         hint.setObjectName("hint")
         root.addWidget(hint)
 
@@ -681,6 +748,48 @@ class MainWindow(QWidget):
                 return it
         return None
 
+    # -- multi-select ------------------------------------------------------
+    def _on_card_click(self, item_id):
+        if self.select_mode:
+            c = self.cards.get(item_id)
+            if c is not None:
+                c.check.toggle()
+        else:
+            self._select(item_id)
+
+    def _on_card_toggled(self, item_id, on):
+        if on:
+            self.checked.add(item_id)
+        else:
+            self.checked.discard(item_id)
+        self._update_select_status()
+
+    def _update_select_status(self):
+        if self.select_mode:
+            self._set_status(f"已选 {len(self.checked)} / {len(self.items)} 条  ·  勾选后点「删除」")
+
+    def on_toggle_select_all(self):
+        if self.select_mode:
+            self._exit_select_mode()
+            return
+        if not self.items:
+            _info(self, "列表是空的")
+            return
+        self.select_mode = True
+        self.checked = {it["id"] for it in self.items}
+        self.btn_sel.setText("取消全选")
+        for cid, c in self.cards.items():
+            c.set_check_mode(True, cid in self.checked)
+        self._update_select_status()
+
+    def _exit_select_mode(self):
+        self.select_mode = False
+        self.checked.clear()
+        self.btn_sel.setText("全选")
+        for c in self.cards.values():
+            c.set_check_mode(False, False)
+        self._set_status(f"已连接 {self.client.base}   ·   {len(self.items)} 条")
+
     def _clear_cards(self):
         while self.listlay.count():
             item = self.listlay.takeAt(0)
@@ -703,18 +812,26 @@ class MainWindow(QWidget):
             self.listlay.addWidget(empty)
             self.listlay.addStretch(1)
             return
+        if self.select_mode:
+            live = {i.get("id") for i in items}
+            self.checked &= live
         for it in items:
-            card = Card(it)
-            card.clicked.connect(self._select)
+            iid = it["id"]
+            card = Card(it, check_mode=self.select_mode, checked=iid in self.checked)
+            card.clicked.connect(self._on_card_click)
+            card.toggled.connect(self._on_card_toggled)
             card.activated.connect(self._on_card_activated)
             card.context.connect(self._on_card_context)
-            if it.get("id") == self.selected_id:
+            if iid == self.selected_id:
                 card.setProperty("selected", True)
-            self.cards[it["id"]] = card
+            self.cards[iid] = card
             self.listlay.addWidget(card)
         self.listlay.addStretch(1)
+        self._update_select_status()
 
     def _on_card_activated(self, item_id):
+        if self.select_mode:
+            return
         self._select(item_id)
         self.on_download()
 
@@ -741,7 +858,10 @@ class MainWindow(QWidget):
     def _on_items(self, items):
         self._refreshing = False
         self._render(items)
-        self._set_status(f"已连接 {self.client.base}   ·   {len(items)} 条")
+        if self.select_mode:
+            self._update_select_status()
+        else:
+            self._set_status(f"已连接 {self.client.base}   ·   {len(items)} 条")
 
     def refresh(self, silent: bool = False):
         if self._refreshing:
@@ -914,6 +1034,34 @@ class MainWindow(QWidget):
         dlg.exec()
 
     def on_delete(self):
+        if self.select_mode:
+            ids = [it["id"] for it in self.items if it["id"] in self.checked]
+            if not ids:
+                _info(self, "没有勾选任何条目")
+                return
+            if not _confirm(self, f"确定删除选中的 {len(ids)} 条？\n将直接从服务器删除，其他设备也将看不到。"):
+                return
+            self._exit_select_mode()
+            self._set_status(f"正在删除 {len(ids)} 条…")
+
+            def work_many():
+                done, fail = 0, []
+                for iid in ids:
+                    try:
+                        self.client.delete_item(iid)
+                        done += 1
+                    except Exception as exc:  # noqa: BLE001
+                        fail.append(f"{iid[:8]}：{exc}")
+                self.status_sig.emit(f"已删除 {done} 条" + (f"，失败 {len(fail)} 条" if fail else ""))
+                try:
+                    self.items_sig.emit(self.client.list_items())
+                except Exception:  # noqa: BLE001
+                    pass
+                if fail:
+                    self.error_sig.emit("删除失败：\n" + "\n".join(fail[:6]))
+
+            threading.Thread(target=work_many, daemon=True).start()
+            return
         it = self._selected()
         if not it:
             _info(self, "先在列表里选中一条")

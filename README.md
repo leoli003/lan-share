@@ -3,7 +3,7 @@
 局域网「文件 / 文字投放箱」。
 
 服务端跑在一台常开机器上（本项目部署在一台 WSL2 上，监听 `0.0.0.0:8090`）；
-Windows 和 Android 两个客户端都能**上传、查看（最新在前）、下载、删除**。
+Windows 和 Android 两个客户端都能**上传、查看（最新在前）、下载、删除、全选批量删除**。
 
 没有网页界面，没有账号口令，没有大小限制——就是自用够用。
 
@@ -25,11 +25,12 @@ Windows 和 Android 两个客户端都能**上传、查看（最新在前）、�
 | 查看列表 | 双击 exe 打开窗口，最新在前 | 打开 App，最新在前 |
 | 下载 | 窗口里选中「下载 / 查看」 | 点条目 → 下载到系统「下载」目录 |
 | 复制文字 | 选中文字条目点「复制文字」 | 点文字条目 → 复制；或长按 → 复制文字 |
-| 删除 | 窗口里选中删除 | 长按条目 → 删除 |
+| 删除 | 窗口里选中删除；或点「全选」显示勾选框，勾选后点「删除」批量删除 | 长按条目 → 删除；或点「全选」显示勾选框，勾选后点「删除所选」 |
 | 在线升级 | 窗口「检查更新 / 升级到 x.y」一键升级并自动重启 | 顶部「更新」按钮一键升级，校验后调起系统安装 |
 
 - 界面为深色现代风格，exe 与 App 观感一致。
 - 列表按时间倒序（最新在最前）。
+- 删除是**直接从服务器删掉文件**（无回收站），删完其他设备也看不到。
 - 文件走分片上传（客户端 512 KiB / 1 MiB 一块），大文件和断网重试都不容易半途而废。
 - 客户端里写死了两个服务端地址，启动时按顺序探测，谁先应答就用谁：
   - `192.168.1.88:8090`（家里局域网）
@@ -88,7 +89,7 @@ curl -sS http://127.0.0.1:8090/api/health
 
 ```powershell
 # 一键（推荐），可 -Version 指定版本：
-powershell -ExecutionPolicy Bypass -File windows\build_exe.ps1 -Version 1.2
+powershell -ExecutionPolicy Bypass -File windows\build_exe.ps1 -Version 1.4
 # 等价的手工命令：
 pip install pyinstaller
 python -m PyInstaller --onefile --windowed --name LanShare --distpath dist --workpath build --specpath . windows\lanshare_win.py
@@ -139,8 +140,8 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 # 1) 改版本号：Windows 在 windows/_ver.py；Android 在 app/build.gradle.kts(versionCode/versionName)
 #    或构建时用 -PverCode= / -PverName= 覆盖
 # 2) 构建客户端
-powershell -ExecutionPolicy Bypass -File windows\build_exe.ps1 -Version 1.2
-cd android && ./gradlew assembleRelease -PverCode=3 -PverName=1.2
+powershell -ExecutionPolicy Bypass -File windows\build_exe.ps1 -Version 1.4
+cd android && ./gradlew assembleRelease -PverCode=4 -PverName=1.3
 # 3) 发布到服务端 dist/（自动算 sha256、自动读 APK 的 versionCode/versionName）
 python3 deploy/publish.py \
   --windows windows/dist/LanShare.exe \

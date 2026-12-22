@@ -53,8 +53,10 @@ import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -79,9 +81,12 @@ public class MainActivity extends Activity {
 
     private ItemAdapter adapter;
     private TextView status;
+    private TextView uploadBtn, textBtn, selectBtn;
     private boolean refreshing;
     private boolean uploading;
     private boolean resumed;
+    private boolean selectMode;
+    private final Set<String> checkedIds = new HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -190,18 +195,23 @@ public class MainActivity extends Activity {
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setPadding(0, dp(8), 0, 0);
-        TextView upload = bigButton("上传文件", true);
-        upload.setOnClickListener(v -> pickFiles());
-        TextView text = bigButton("新建文字", false);
-        text.setOnClickListener(v -> newTextDialog());
+        uploadBtn = bigButton("上传文件", true);
+        uploadBtn.setOnClickListener(v -> { if (selectMode) exitSelectMode(); else pickFiles(); });
+        textBtn = bigButton("新建文字", false);
+        textBtn.setOnClickListener(v -> { if (selectMode) selectAll(); else newTextDialog(); });
+        selectBtn = bigButton("全选", false);
+        selectBtn.setOnClickListener(v -> { if (selectMode) confirmDeleteSelected(); else enterSelectMode(); });
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(50), 1f);
         blp.rightMargin = dp(10);
-        bottom.addView(upload, blp);
-        bottom.addView(text, new LinearLayout.LayoutParams(0, dp(50), 1f));
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(0, dp(50), 1f);
+        blp2.rightMargin = dp(10);
+        bottom.addView(uploadBtn, blp);
+        bottom.addView(textBtn, blp2);
+        bottom.addView(selectBtn, new LinearLayout.LayoutParams(0, dp(50), 1f));
         root.addView(bottom);
 
         TextView hint = new TextView(this);
-        hint.setText("点条目查看 / 下载 · 长按更多操作");
+        hint.setText("点条目查看 / 下载 · 长按更多操作 · 「全选」勾选批量删除");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         hint.setTextColor(0xFF5B6472);
         hint.setGravity(Gravity.CENTER);
@@ -279,9 +289,23 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     items.clear();
                     items.addAll(fresh);
-                    adapter.notifyDataSetChanged();
-                    setStatus("已连接 " + api.base() + " · " + fresh.size() + " 条");
                     refreshing = false;
+                    if (selectMode) {
+                        Set<String> live = new HashSet<>();
+                        for (JSONObject o : fresh) live.add(o.optString("id"));
+                        checkedIds.retainAll(live);
+                        if (fresh.isEmpty()) {
+                            exitSelectMode();
+                        } else {
+                            applySelectMode();
+                            adapter.notifyDataSetChanged();
+                            setStatus("已选 " + checkedIds.size() + " / " + items.size()
+                                    + " 条 · 勾选后点「删除所选」");
+                        }
+                    } else {
+                        adapter.notifyDataSetChanged();
+                        setStatus("已连接 " + api.base() + " · " + fresh.size() + " 条");
+                    }
                 });
             } catch (Exception e) {
                 ui.post(() -> {
@@ -389,6 +413,96 @@ public class MainActivity extends Activity {
                     Toast.makeText(this, "下载失败：" + msgOf(e), Toast.LENGTH_LONG).show();
                 });
             }
+        });
+    }
+
+    // --------------------------------------------------- multi-select -----
+    private void styleBig(TextView b, String label, int textColor, int fill, int stroke) {
+        b.setText(label);
+        b.setTextColor(textColor);
+        b.setBackground(rounded(fill, dp(14), stroke, dp(1)));
+    }
+
+    private void enterSelectMode() {
+        if (items.isEmpty()) {
+            toast("列表是空的");
+            return;
+        }
+        selectMode = true;
+        checkedIds.clear();
+        for (JSONObject it : items) checkedIds.add(it.optString("id"));
+        applySelectMode();
+        adapter.notifyDataSetChanged();
+        setStatus("已选 " + checkedIds.size() + " / " + items.size() + " 条 · 勾选后点「删除所选」");
+    }
+
+    private void exitSelectMode() {
+        selectMode = false;
+        checkedIds.clear();
+        styleBig(uploadBtn, "上传文件", Color.WHITE, C_ACCENT, 0);
+        styleBig(textBtn, "新建文字", C_ACCENT, C_CARD, C_ACCENT);
+        styleBig(selectBtn, "全选", C_ACCENT, C_CARD, C_ACCENT);
+        adapter.notifyDataSetChanged();
+        setStatus("已连接 " + api.base() + " · " + items.size() + " 条");
+    }
+
+    private void applySelectMode() {
+        if (!selectMode) return;
+        styleBig(uploadBtn, "取消", C_TEXT, C_CARD, C_STROKE);
+        styleBig(textBtn, "全选", C_TEXT, C_CARD, C_STROKE);
+        styleBig(selectBtn, "删除所选 (" + checkedIds.size() + ")", 0xFFFF6B6B, 0xFF241A1E, 0xFF5A2A33);
+    }
+
+    private void selectAll() {
+        checkedIds.clear();
+        for (JSONObject it : items) checkedIds.add(it.optString("id"));
+        applySelectMode();
+        adapter.notifyDataSetChanged();
+        setStatus("已选 " + checkedIds.size() + " / " + items.size() + " 条 · 勾选后点「删除所选」");
+    }
+
+    private void toggleCheck(String id) {
+        if (!checkedIds.remove(id)) checkedIds.add(id);
+        applySelectMode();
+        adapter.notifyDataSetChanged();
+        setStatus("已选 " + checkedIds.size() + " / " + items.size() + " 条 · 勾选后点「删除所选」");
+    }
+
+    private void confirmDeleteSelected() {
+        final List<String> ids = new ArrayList<>(checkedIds);
+        if (ids.isEmpty()) {
+            toast("没有勾选任何条目");
+            return;
+        }
+        new AlertDialog.Builder(this, R.style.DarkDialog)
+                .setTitle("删除所选")
+                .setMessage("确定删除选中的 " + ids.size() + " 条？\n将直接从服务器删除，其他设备也将看不到。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (d, w) -> doDeleteMany(ids))
+                .show();
+    }
+
+    private void doDeleteMany(List<String> ids) {
+        exitSelectMode();
+        setStatus("正在删除 " + ids.size() + " 条…");
+        pool.execute(() -> {
+            int ok = 0;
+            final List<String> fail = new ArrayList<>();
+            for (String id : ids) {
+                try {
+                    api.delete(id);
+                    ok++;
+                } catch (Exception e) {
+                    fail.add(msgOf(e));
+                }
+            }
+            final int done = ok;
+            ui.post(() -> {
+                Toast.makeText(this, "已删除 " + done + " 条"
+                        + (fail.isEmpty() ? "" : "，失败 " + fail.size() + " 条"), Toast.LENGTH_SHORT).show();
+                if (!fail.isEmpty()) setStatus("删除失败：" + fail.get(0));
+                refresh();
+            });
         });
     }
 
@@ -745,6 +859,7 @@ public class MainActivity extends Activity {
 
     private static class Holder {
         LinearLayout card;
+        TextView box;
         TextView badge;
         TextView title;
         TextView sub;
@@ -779,6 +894,15 @@ public class MainActivity extends Activity {
                 card.setPadding(dp(14), dp(13), dp(12), dp(13));
                 card.setBackground(rounded(C_CARD, dp(16), C_STROKE, dp(1)));
                 applyRipple(card, dp(16));
+
+                TextView box = new TextView(MainActivity.this);
+                box.setGravity(Gravity.CENTER);
+                box.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                box.setTypeface(box.getTypeface(), Typeface.BOLD);
+                box.setVisibility(View.GONE);
+                LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+                boxLp.rightMargin = dp(10);
+                card.addView(box, boxLp);
 
                 TextView badge = new TextView(MainActivity.this);
                 badge.setGravity(Gravity.CENTER);
@@ -815,6 +939,7 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                 h.card = card;
+                h.box = box;
                 h.badge = badge;
                 h.title = title;
                 h.sub = sub;
@@ -841,10 +966,25 @@ public class MainActivity extends Activity {
                     : (human(it.optLong("size")) + " · " + when + (src.isEmpty() ? "" : " · " + src));
             h.sub.setText(meta);
 
+            final String id = it.optString("id");
+            boolean on = checkedIds.contains(id);
+            h.box.setVisibility(selectMode ? View.VISIBLE : View.GONE);
+            h.chev.setVisibility(selectMode ? View.GONE : View.VISIBLE);
+            if (selectMode) {
+                h.box.setText(on ? "✓" : "");
+                h.box.setTextColor(C_FILL_TEXT);
+                h.box.setBackground(on
+                        ? rounded(C_ACCENT, dp(7), C_ACCENT, dp(1))
+                        : rounded(Color.TRANSPARENT, dp(7), 0xFF334052, dp(1)));
+            }
+
             final int pos = position;
-            v.setOnClickListener(x -> onItemTap(pos));
+            v.setOnClickListener(x -> {
+                if (selectMode) toggleCheck(id);
+                else onItemTap(pos);
+            });
             v.setOnLongClickListener(x -> {
-                showItemMenu(pos);
+                if (!selectMode) showItemMenu(pos);
                 return true;
             });
             return v;
