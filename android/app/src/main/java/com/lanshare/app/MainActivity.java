@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -379,6 +380,21 @@ public class MainActivity extends Activity {
                 File cacheCopy = null;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentResolver cr = getContentResolver();
+                    // Overwrite: drop any earlier download of ours with the same name, otherwise
+                    // MediaStore silently inserts a renamed copy ("name (1).ext").
+                    try (Cursor old = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            new String[]{MediaStore.Downloads._ID},
+                            MediaStore.Downloads.DISPLAY_NAME + "=?",
+                            new String[]{name}, null)) {
+                        if (old != null) {
+                            while (old.moveToNext()) {
+                                cr.delete(ContentUris.withAppendedId(
+                                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, old.getLong(0)),
+                                        null, null);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
                     ContentValues cv = new ContentValues();
                     cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
                     cv.put(MediaStore.Downloads.MIME_TYPE, mime);
