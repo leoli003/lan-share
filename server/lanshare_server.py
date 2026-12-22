@@ -12,6 +12,8 @@ Endpoints
   POST   /api/text                        -> {"text": "...", "title": "..."}
   GET    /api/items/<id>/download         -> raw file bytes
   DELETE /api/items/<id>                  -> {"ok": true}
+  GET    /api/version                     -> client version manifest (Windows/Android)
+  GET    /download/<windows|android>      -> current client build (Range-capable)
 
 No authentication by design: it is a LAN-only, single-user drop box.
 """
@@ -30,7 +32,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.0"
+VERSION = "1.1"
 READ_BLOCK = 256 * 1024
 MAX_JSON_BODY = 8 * 1024 * 1024  # text notes: generous but bounded
 DEFAULT_CHUNK = 4 * 1024 * 1024
@@ -76,8 +78,10 @@ def new_id() -> str:
 class Store:
     """SQLite index + files on disk. One connection, guarded by a lock."""
 
-    def __init__(self, data_dir: str):
+    def __init__(self, data_dir: str, dist_dir: str | None = None):
         self.data_dir = os.path.abspath(data_dir)
+        self.dist_dir = os.path.abspath(dist_dir) if dist_dir else os.path.abspath(
+            os.path.join(self.data_dir, "..", "dist"))
         self.files_dir = os.path.join(self.data_dir, "files")
         self.tmp_dir = os.path.join(self.data_dir, "tmp")
         os.makedirs(self.files_dir, exist_ok=True)
@@ -105,6 +109,31 @@ class Store:
                 except OSError:
                     pass
             self.db.commit()
+
+    # -- client builds / self-update --------------------------------------
+    def read_manifest(self) -> dict:
+        """Read dist/manifest.json (written by deploy/publish.py) if present."""
+        path = os.path.join(self.dist_dir, "manifest.json")
+        try:
+            with open(path, "rb") as fh:
+                data = json.loads(fh.read().decode("utf-8"))
+        except (OSError, ValueError):
+            data = {"windows": None, "android": None}
+        data.setdefault("windows", None)
+        data.setdefault("android", None)
+        return data
+
+    def dist_file(self, platform: str) -> tuple[str, str] | None:
+        """(abs_path, download_filename) for a platform listed in the manifest."""
+        entry = self.read_manifest().get(platform)
+        if not isinstance(entry, dict) or not entry.get("file"):
+            return None
+        rel = str(entry["file"]).replace("\\", "/")
+        full = os.path.abspath(os.path.join(self.dist_dir, rel))
+        root = os.path.abspath(self.dist_dir) + os.sep
+        if not full.startswith(root) or not os.path.isfile(full):
+            return None
+        return full, os.path.basename(full)
 
     # -- items ------------------------------------------------------------
     def add_item(self, *, kind: str, name: str, size: int, mime: str | None,
@@ -265,6 +294,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"items": items})
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "items" and parts[3] == "download":
                 return self._download(parts[2])
+            if parsed.path == "/api/version":
+                man = self.store.read_manifest()
+                man["ok"] = True
+                man["server_version"] = VERSION
+                return self._json(200, man)
+            if len(parts) == 2 and parts[0] == "download":
+                return self._serve_dist(parts[1])
             return self._err(404, "not found")
         except BrokenPipeError:
             pass
@@ -292,6 +328,48 @@ class Handler(BaseHTTPRequestHandler):
                 if not block:
                     break
                 self.wfile.write(block)
+
+    def _serve_dist(self, platform: str):
+        got = self.store.dist_file(platform)
+        if not got:
+            return self._err(404, "no published build for " + platform)
+        path, name = got
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        partial = False
+        rng = self.headers.get("Range")
+        if rng:
+            m = re.match(r"bytes=(\d*)-(\d*)", rng.strip())
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+                partial = True
+        if start >= size or start > end:
+            self.send_response(416)
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        length = end - start + 1
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + _quote(name))
+        self.end_headers()
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                block = fh.read(min(READ_BLOCK, remaining))
+                if not block:
+                    break
+                self.wfile.write(block)
+                remaining -= len(block)
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -430,8 +508,8 @@ def _quote(name: str) -> str:
     return quote(name, safe="")
 
 
-def make_server(host: str, port: int, data_dir: str) -> ThreadingHTTPServer:
-    store = Store(data_dir)
+def make_server(host: str, port: int, data_dir: str, dist_dir: str | None = None) -> ThreadingHTTPServer:
+    store = Store(data_dir, dist_dir)
     handler = type("BoundHandler", (Handler,), {"store": store})
     srv = ThreadingHTTPServer((host, port), handler)
     srv.daemon_threads = True
@@ -445,10 +523,13 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=int(os.environ.get("LANSHARE_PORT", 8090)))
     ap.add_argument("--data-dir",
                     default=os.environ.get("LANSHARE_DATA", os.path.join(here, "..", "data")))
+    ap.add_argument("--dist-dir",
+                    default=os.environ.get("LANSHARE_DIST", os.path.join(here, "..", "dist")))
     args = ap.parse_args(argv)
 
-    srv = make_server(args.host, args.port, args.data_dir)
-    print(f"lan-share {VERSION} listening on {args.host}:{args.port} data={os.path.abspath(args.data_dir)}",
+    srv = make_server(args.host, args.port, args.data_dir, args.dist_dir)
+    print(f"lan-share {VERSION} listening on {args.host}:{args.port} "
+          f"data={os.path.abspath(args.data_dir)} dist={os.path.abspath(args.dist_dir)}",
           flush=True)
     try:
         srv.serve_forever()

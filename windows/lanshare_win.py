@@ -10,11 +10,15 @@ whichever answers first (home LAN or EasyTier virtual network).
 """
 from __future__ import annotations
 
+import hashlib
 import http.client
 import json
 import os
 import queue
+import re
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -23,7 +27,10 @@ import urllib.parse
 from tkinter import filedialog, messagebox, ttk
 
 APP_NAME = "LanShare"
-VERSION = "1.0"
+try:
+    from _ver import VERSION  # single source of truth, bumped per release
+except Exception:  # pragma: no cover - only if the module is missing
+    VERSION = "1.1"
 
 # Server addresses, tried in order.  LAN first, EasyTier second.
 SERVERS = ["192.168.1.88:8090", "10.91.66.88:8090"]
@@ -60,6 +67,80 @@ def fmt_time(ts: float) -> str:
 
 class ServerError(Exception):
     pass
+
+
+def _ver_tuple(v: str) -> tuple:
+    parts = []
+    for part in str(v).replace("-", ".").split("."):
+        m = re.match(r"\d+", part)
+        parts.append(int(m.group(0)) if m else 0)
+    return tuple(parts) or (0,)
+
+
+def is_newer(remote: str, local: str) -> bool:
+    return _ver_tuple(remote) > _ver_tuple(local)
+
+
+def download_and_verify(client: "Client", info: dict, progress=None) -> str:
+    """Download the published Windows build and verify its sha256."""
+    ver = str(info.get("version") or "0")
+    tmp = os.path.join(tempfile.gettempdir(), f"LanShare-{ver}.exe")
+    client.download_url("/download/windows", tmp, progress)
+    want = (info.get("sha256") or "").lower()
+    if want:
+        h = hashlib.sha256()
+        with open(tmp, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        if h.hexdigest().lower() != want:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise ServerError("下载校验失败（sha256 不匹配）")
+    return tmp
+
+
+def self_replace(new_exe: str) -> bool:
+    """Swap the running (frozen) exe for new_exe and relaunch it, then exit."""
+    if not getattr(sys, "frozen", False):
+        log("self_replace skipped: not running as a frozen exe")
+        return False
+    old_exe = os.path.abspath(sys.executable)
+    bat = os.path.join(tempfile.gettempdir(), "lanshare_update.bat")
+    script = (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "ping -n 3 127.0.0.1 >nul\r\n"
+        f'set "NEW={new_exe}"\r\n'
+        f'set "OLD={old_exe}"\r\n'
+        "for /l %%i in (1,1,60) do (\r\n"
+        '  move /Y "%NEW%" "%OLD%" >nul 2>&1 && goto done\r\n'
+        "  ping -n 2 127.0.0.1 >nul\r\n"
+        ")\r\n"
+        ":done\r\n"
+        'start "" "%OLD%"\r\n'
+        'del "%~f0"\r\n'
+    )
+    try:
+        with open(bat, "w", encoding="mbcs", errors="replace", newline="") as fh:
+            fh.write(script)
+    except LookupError:
+        with open(bat, "w", encoding="utf-8", errors="replace", newline="") as fh:
+            fh.write(script)
+    creation = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    # Redirect std handles to DEVNULL: a windowed (console-less) exe has no valid
+    # std handles, and if cmd inherits them it can fail before running the batch.
+    subprocess.Popen(
+        ["cmd", "/c", bat],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creation,
+        close_fds=True,
+    )
+    log(f"self_replace: scheduled swap {new_exe} -> {old_exe}, exiting")
+    return True
 
 
 class Client:
@@ -117,6 +198,49 @@ class Client:
     def list_items(self, limit: int = 200) -> list[dict]:
         r = self._request("GET", f"/api/items?limit={limit}")
         return r.get("items", [])
+
+    def version_info(self, timeout: float = 5.0) -> dict:
+        return self._request("GET", "/api/version", timeout=timeout)
+
+    def download_url(self, path: str, dest_path: str, progress=None):
+        """Stream any server path (e.g. /download/windows) into dest_path."""
+        last = None
+        bases = [self.base] if self.base else list(SERVERS)
+        for base in bases:
+            host, port = self._split(base)
+            conn = None
+            try:
+                conn = http.client.HTTPConnection(host, port, timeout=120)
+                conn.request("GET", path)
+                resp = conn.getresponse()
+                if resp.status >= 400:
+                    raise ServerError(f"HTTP {resp.status}")
+                total = int(resp.getheader("Content-Length") or 0)
+                done = 0
+                with open(dest_path, "wb") as fh:
+                    while True:
+                        block = resp.read(CHUNK)
+                        if not block:
+                            break
+                        fh.write(block)
+                        done += len(block)
+                        if progress:
+                            progress(done, total)
+                self.base = base
+                return dest_path
+            except ServerError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                log(f"download_url {path} via {base} failed: {exc}")
+                continue
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        raise ServerError(f"下载失败：{last}")
 
     def upload_file(self, path: str, progress=None):
         """Single-shot streaming upload. progress(bytes_sent, total)."""
@@ -238,6 +362,8 @@ class App:
         ttk.Label(bar, textvariable=self.status).pack(side="left")
         self.btn_refresh = ttk.Button(bar, text="刷新", command=self.refresh)
         self.btn_refresh.pack(side="right")
+        self.btn_update = ttk.Button(bar, text="检查更新", command=self.on_check_update)
+        self.btn_update.pack(side="right", padx=(0, 6))
 
         cols = ("kind", "name", "size", "time", "src")
         self.tree = ttk.Treeview(root, columns=cols, show="headings", selectmode="browse")
@@ -266,6 +392,7 @@ class App:
 
         self.refresh()
         self.root.after(5000, self._auto_refresh)
+        self.root.after(1500, self._auto_check_update)
 
     # -- helpers ----------------------------------------------------------
     def _set_status(self, text: str):
@@ -305,6 +432,92 @@ class App:
         if not self.busy:
             self.refresh(silent=True)
         self.root.after(5000, self._auto_refresh)
+
+    # -- self-update -------------------------------------------------------
+    def _auto_check_update(self):
+        def work():
+            try:
+                info = self.client.version_info()
+            except Exception as exc:  # noqa: BLE001
+                log(f"update check failed: {exc}")
+                return
+            w = (info or {}).get("windows") or {}
+            if w.get("version") and is_newer(w["version"], VERSION):
+                self.root.after(0, lambda: self._show_update_available(w))
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_check_update(self):
+        if self.busy:
+            messagebox.showinfo(APP_NAME, "正在处理其它任务，请稍候")
+            return
+        self._set_status("正在检查更新…")
+
+        def work():
+            try:
+                info = self.client.version_info()
+            except Exception as exc:  # noqa: BLE001
+                self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"检查更新失败：{e}"))
+                return
+            w = (info or {}).get("windows") or {}
+            if not w.get("version"):
+                self.root.after(0, lambda: self._set_status("服务端未发布 Windows 版本"))
+                return
+            if is_newer(w["version"], VERSION):
+                self.root.after(0, lambda: self._prompt_update(w))
+            else:
+                self.root.after(0, lambda: (
+                    self._set_status(f"已是最新版本 {VERSION}"),
+                    messagebox.showinfo(APP_NAME, f"当前已是最新版本 {VERSION}")))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_update_available(self, w: dict):
+        self._set_status(f"发现新版本 {w['version']}（当前 {VERSION}）")
+        self.btn_update.configure(text=f"升级到 {w['version']}")
+
+    def _prompt_update(self, w: dict):
+        notes = (w.get("notes") or "").strip()
+        msg = f"发现新版本 {w['version']}（当前 {VERSION}）。"
+        if notes:
+            msg += f"\n\n{notes}"
+        msg += "\n\n现在下载并升级？程序会自动重启。"
+        self._show_update_available(w)
+        if messagebox.askyesno(APP_NAME, msg):
+            self._do_update(w)
+
+    def _do_update(self, w: dict):
+        self.busy = True
+        self._set_status(f"正在下载新版本 {w['version']}…")
+
+        def work():
+            try:
+                def prog(done, total):
+                    pct = 100.0 * done / total if total else 0.0
+                    self.root.after(0, lambda: self._set_status(f"正在下载 {w['version']}  {pct:.0f}%"))
+                tmp = download_and_verify(self.client, w, prog)
+            except Exception as exc:  # noqa: BLE001
+                self.busy = False
+                self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"下载失败：{e}"))
+                return
+            self.root.after(0, lambda: self._finish_update(tmp, w))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _finish_update(self, tmp: str, w: dict):
+        if not getattr(sys, "frozen", False):
+            self.busy = False
+            messagebox.showinfo(APP_NAME, f"已下载到：\n{tmp}\n\n（源码模式不会自动替换；打包成 exe 后即可自升级）")
+            return
+        messagebox.showinfo(APP_NAME, f"新版本 {w['version']} 已下载并通过校验，程序即将重启完成升级。")
+
+        def go():
+            if self_replace(tmp):
+                os._exit(0)
+            else:
+                self.busy = False
+                messagebox.showerror(APP_NAME, "无法自动替换（需以打包后的 exe 运行）")
+
+        self.root.after(300, go)
 
     # -- actions ----------------------------------------------------------
     def refresh(self, silent: bool = False):
@@ -500,8 +713,46 @@ def run_upload_mode(paths: list[str]):
     root.mainloop()
 
 
-def main(argv: list[str]) -> int:
+def run_update_mode() -> int:
+    """Headless: check the server, download+verify, self-replace. For testing/automation."""
+    client = Client()
     try:
+        info = client.version_info()
+    except Exception as exc:  # noqa: BLE001
+        log(f"update check failed: {exc}")
+        print("check failed:", exc)
+        return 2
+    w = (info or {}).get("windows") or {}
+    if not w.get("version"):
+        log("no windows build published")
+        print("no build published")
+        return 0
+    if not is_newer(w["version"], VERSION):
+        log(f"already latest {VERSION}")
+        print(f"up to date {VERSION}")
+        return 0
+    log(f"update available {w['version']} (current {VERSION})")
+    print(f"update {VERSION} -> {w['version']}")
+    try:
+        tmp = download_and_verify(client, w, lambda d, t: log(f"download {d}/{t}"))
+    except Exception as exc:  # noqa: BLE001
+        log(f"download failed: {exc}")
+        print("download failed:", exc)
+        return 3
+    if self_replace(tmp):
+        os._exit(0)
+    print("downloaded to", tmp)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    log(f"启动 {APP_NAME} {VERSION}")
+    try:
+        if argv and argv[0] in ("--version", "-V"):
+            print(f"{APP_NAME} {VERSION}")
+            return 0
+        if argv and argv[0] == "--update":
+            return run_update_mode()
         if argv:
             run_upload_mode(argv)
         else:

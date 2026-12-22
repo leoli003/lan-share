@@ -9,6 +9,9 @@ __pycache__/
 /windows/build/
 /windows/dist/
 
+# published client builds (served to clients for self-update; do not commit binaries)
+/dist/
+
 # android build output
 /android/.gradle/
 /android/build/

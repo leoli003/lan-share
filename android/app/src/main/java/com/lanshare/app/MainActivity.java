@@ -2,9 +2,15 @@ package com.lanshare.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -31,10 +37,12 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -123,6 +131,10 @@ public class MainActivity extends Activity {
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         status.setText("正在连接…");
         top.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button update = new Button(this);
+        update.setText("更新");
+        update.setOnClickListener(v -> checkUpdate());
+        top.addView(update);
         Button refresh = new Button(this);
         refresh.setText("刷新");
         refresh.setOnClickListener(v -> refresh());
@@ -467,6 +479,132 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    // ------------------------------------------------------- update -------
+    private void checkUpdate() {
+        setStatus("正在检查更新…");
+        pool.execute(() -> {
+            try {
+                JSONObject o = api.version();
+                JSONObject a = o.optJSONObject("android");
+                if (a == null) {
+                    ui.post(() -> { setStatus("服务端未发布安卓版本"); toast("服务端未发布安卓版本"); });
+                    return;
+                }
+                if (a.optInt("versionCode", 0) <= myVersionCode()) {
+                    final String cur = myVersionName();
+                    ui.post(() -> { setStatus("已是最新版本 " + cur); toast("已是最新版本 " + cur); });
+                    return;
+                }
+                ui.post(() -> promptUpdate(a));
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> { setStatus("检查更新失败：" + m); toast("检查更新失败：" + m); });
+            }
+        });
+    }
+
+    private void promptUpdate(JSONObject a) {
+        String ver = a.optString("version", "?");
+        String notes = a.optString("notes", "").trim();
+        String msg = "发现新版本 " + ver + "（当前 " + myVersionName() + "）。";
+        if (!notes.isEmpty()) msg += "\n\n" + notes;
+        msg += "\n\n现在下载并安装？";
+        new AlertDialog.Builder(this)
+                .setTitle("升级")
+                .setMessage(msg)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("升级", (d, w) -> downloadAndInstall(a))
+                .show();
+    }
+
+    private void downloadAndInstall(JSONObject a) {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            toast("请先允许本应用安装未知来源应用");
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                toast("无法打开设置：" + msgOf(e));
+            }
+            return;
+        }
+        final String path = a.optString("path", "/download/android");
+        final String sha = a.optString("sha256", "");
+        setStatus("正在下载新版本…");
+        pool.execute(() -> {
+            try {
+                File apk = new File(getCacheDir(), "update.apk");
+                try (OutputStream os = new FileOutputStream(apk)) {
+                    api.downloadUrl(path, os, (done, total) -> {
+                        long pct = total > 0 ? done * 100 / total : 0;
+                        ui.post(() -> setStatus("下载新版本 " + pct + "%"));
+                    });
+                }
+                if (!sha.isEmpty() && !sha.equalsIgnoreCase(sha256(apk))) {
+                    //noinspection ResultOfMethodCallIgnored
+                    apk.delete();
+                    throw new IOException("安装包校验失败（sha256 不匹配）");
+                }
+                ui.post(() -> doInstall(apk));
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> { setStatus("下载失败：" + m); toast("下载失败：" + m); });
+            }
+        });
+    }
+
+    private void doInstall(File apk) {
+        setStatus("正在启动安装…");
+        try {
+            // Serve the cached apk through our content provider, then hand it to
+            // the system package installer UI (works on OEM skins that block the
+            // silent PackageInstaller session path).
+            Uri uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + apk.getName());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            setStatus("请在系统安装界面确认升级");
+        } catch (Exception e) {
+            setStatus("安装失败：" + msgOf(e));
+            toast("安装失败：" + msgOf(e));
+        }
+    }
+
+    private int myVersionCode() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return (int) (Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private String myVersionName() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName == null ? "?" : pi.versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    private static String sha256(File f) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (byte b : md.digest()) sb.append(String.format("%02x", b));
+        return sb.toString();
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
     // ------------------------------------------------------ helpers -------

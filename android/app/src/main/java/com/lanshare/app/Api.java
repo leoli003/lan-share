@@ -96,6 +96,42 @@ public class Api {
         return o.getJSONArray("items");
     }
 
+    /** GET /api/version -> {ok, windows:{...}, android:{version,versionCode,...}} */
+    public JSONObject version() throws Exception {
+        return new JSONObject(request("GET", "/api/version", null));
+    }
+
+    /** Stream an arbitrary server path (e.g. /download/android) into out. */
+    public void downloadUrl(String path, OutputStream out, Progress p) throws Exception {
+        Exception last = null;
+        for (String host : order(base)) {
+            HttpURLConnection c = null;
+            try {
+                c = open(host, "GET", path);
+                int code = c.getResponseCode();
+                if (code >= 400) throw new IOException("HTTP " + code);
+                long total = c.getContentLengthLong();
+                byte[] buf = new byte[64 * 1024];
+                long done = 0;
+                try (InputStream in = c.getInputStream()) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (p != null) p.onProgress(done, total);
+                    }
+                }
+                base = host;
+                return;
+            } catch (Exception e) {
+                last = e;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        throw last != null ? last : new IOException("download failed");
+    }
+
     public void delete(String id) throws Exception {
         request("DELETE", "/api/items/" + id, null);
     }

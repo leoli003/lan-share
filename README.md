@@ -25,6 +25,7 @@ Windows 和 Android 两个客户端都能**上传、查看（最新在前）、�
 | 查看列表 | 双击 exe 打开窗口，最新在前 | 打开 App，最新在前 |
 | 下载 | 窗口里调 `--fetch <id>` 或客户端 API | 点条目 → 下载到系统「下载」目录 |
 | 删除 | 窗口里选中删除 | 长按条目 → 删除 |
+| 在线升级 | 窗口「检查更新 / 升级到 x.y」一键升级并自动重启 | 顶部「更新」按钮一键升级，校验后调起系统安装 |
 
 - 列表按时间倒序（最新在最前）。
 - 文件走分片上传（客户端 512 KiB / 1 MiB 一块），大文件和断网重试都不容易半途而废。
@@ -40,6 +41,9 @@ windows/lanshare_win.py     Windows 客户端（纯标准库 + tkinter）
 android/                    Android 客户端（纯 Java，无 AndroidX/Compose）
 deploy/install.sh           把服务端装成 systemd --user 服务
 deploy/lan-share.service.in 服务单元模板
+deploy/publish.py           把客户端构建产物发布到 dist/ 并生成/更新 manifest.json
+windows/_ver.py             Windows 客户端版本号（单一来源）
+windows/build_exe.ps1       一键打包 exe（可 -Version 指定版本）
 ```
 
 ## 服务端
@@ -73,14 +77,19 @@ curl -sS http://127.0.0.1:8090/api/health
 | POST | `/api/text` | 新建文字：`{text,title,src}` |
 | GET | `/api/items/<id>/download` | 下载文件 |
 | DELETE | `/api/items/<id>` | 删除条目（同时删磁盘文件） |
+| GET | `/api/version` | 客户端升级清单：`{windows:{version,size,sha256,notes}, android:{version,versionCode,size,sha256,notes}}` |
+| GET | `/download/<windows\|android>` | 下发最新客户端二进制（支持 Range，供在线升级用） |
 
 ## Windows 客户端
 
 源码 `windows/lanshare_win.py`，用 Python 3 直接跑，或打包成单文件 exe：
 
 ```powershell
+# 一键（推荐），可 -Version 指定版本：
+powershell -ExecutionPolicy Bypass -File windows\build_exe.ps1 -Version 1.2
+# 等价的手工命令：
 pip install pyinstaller
-pyinstaller --onefile --windowed --name LanShare --distpath dist --workpath build --specpath . windows\lanshare_win.py
+python -m PyInstaller --onefile --windowed --name LanShare --distpath dist --workpath build --specpath . windows\lanshare_win.py
 ```
 
 用法：
@@ -106,6 +115,41 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 - 分享纯文本会存成一条「文字」条目。
 - 下载的文件进系统「下载」目录。
 - release 版本用 debug 密钥签名，方便直接侧载自用；要正式发布请换自己的 keystore。
+
+## 在线升级（局域网内，不依赖 GitHub）
+
+客户端可从**自己的服务端**拉取新版本并自动安装，全程不出局域网。
+
+服务端多两个接口：`GET /api/version` 返回 Windows / Android 两份清单（版本、大小、sha256、说明），
+`GET /download/<platform>` 下发二进制。产物和清单放在服务端 `dist/` 目录（默认 `./dist`，
+可用 `--dist-dir` 改）：`dist/manifest.json` 是清单，`dist/windows/LanShare.exe`、
+`dist/android/lan-share.apk` 是文件本体。
+
+- **Windows**：窗口右上「检查更新」，或启动时自动检查；发现新版 → 下载到临时文件 → 校验 sha256 →
+  用一个批处理在本进程退出后 `move` 覆盖自身并重启。也可命令行 `LanShare.exe --update`；
+  `LanShare.exe --version` 打印当前版本。
+- **Android**：顶部「更新」按钮 → 确认弹窗 → 下载到缓存 → 校验 sha256 → 用系统安装器安装
+  （`ACTION_VIEW` + 自带只读 ContentProvider，需要「允许安装未知来源应用」，只在首次会提示）。
+
+发布新版本：
+
+```bash
+# 1) 改版本号：Windows 在 windows/_ver.py；Android 在 app/build.gradle.kts(versionCode/versionName)
+#    或构建时用 -PverCode= / -PverName= 覆盖
+# 2) 构建客户端
+powershell -ExecutionPolicy Bypass -File windows\build_exe.ps1 -Version 1.2
+cd android && ./gradlew assembleRelease -PverCode=3 -PverName=1.2
+# 3) 发布到服务端 dist/（自动算 sha256、自动读 APK 的 versionCode/versionName）
+python3 deploy/publish.py \
+  --windows windows/dist/LanShare.exe \
+  --android android/app/build/outputs/apk/release/app-release.apk
+```
+
+`publish.py` 拷贝二进制到 `dist/` 并写好 `dist/manifest.json`；服务端**无需重启**即生效
+（每次请求现读清单）。升级走明文 HTTP、无口令，与普通上传一致。
+
+> 换机器时 `dist/` 不在 git 里（已被 `.gitignore` 忽略，避免把二进制塞进仓库），
+> 重新 `publish.py` 一次或手动把旧的 `dist/` 拷过去即可。
 
 ## 局域网访问与防火墙（重要）
 
