@@ -7,8 +7,10 @@ import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
 
 import java.io.File;
+import java.util.Locale;
 import java.io.FileNotFoundException;
 
 /**
@@ -26,7 +28,14 @@ public class ApkProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "application/vnd.android.package-archive";
+        String name = uri.getLastPathSegment();
+        if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            return "application/vnd.android.package-archive";
+        }
+        String ext = name == null ? "" : MimeTypeMap.getFileExtensionFromUrl(name);
+        String t = ext == null || ext.isEmpty() ? null
+                : MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
+        return t == null ? "application/octet-stream" : t;
     }
 
     @Override
@@ -39,7 +48,8 @@ public class ApkProvider extends ContentProvider {
         Object[] row = new Object[cols.length];
         for (int i = 0; i < cols.length; i++) {
             if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) {
-                row[i] = "lan-share-update.apk";
+                String name = uri.getLastPathSegment();
+                row[i] = name == null ? "download" : name;
             } else if (OpenableColumns.SIZE.equals(cols[i])) {
                 row[i] = f.length();
             } else {

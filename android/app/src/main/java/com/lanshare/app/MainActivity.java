@@ -376,6 +376,7 @@ public class MainActivity extends Activity {
         pool.execute(() -> {
             try {
                 String where;
+                File cacheCopy = null;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     ContentResolver cr = getContentResolver();
                     ContentValues cv = new ContentValues();
@@ -392,6 +393,7 @@ public class MainActivity extends Activity {
                     cv.put(MediaStore.Downloads.IS_PENDING, 0);
                     cr.update(uri, cv, null, null);
                     where = "系统下载目录";
+                    cacheCopy = copyToCache(cr, uri, name);
                 } else {
                     File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
                     if (dir == null) dir = getFilesDir();
@@ -401,11 +403,28 @@ public class MainActivity extends Activity {
                         api.download(id, os, null);
                     }
                     where = f.getAbsolutePath();
+                    cacheCopy = copyToCache(f, name);
                 }
                 final String w = where;
+                final File open = cacheCopy;
+                final boolean isApk = name.toLowerCase(Locale.ROOT).endsWith(".apk");
                 ui.post(() -> {
                     setStatus("已下载 " + name);
                     Toast.makeText(this, "已保存到 " + w, Toast.LENGTH_LONG).show();
+                    AlertDialog.Builder b = new AlertDialog.Builder(this, R.style.DarkDialog)
+                            .setTitle(isApk ? "下载完成 · 可安装" : "下载完成")
+                            .setMessage("已保存到 " + w + "\n\n"
+                                    + (isApk ? "这是安卓安装包，是否现在安装？" : "是否打开这个文件？"))
+                            .setNegativeButton("取消", null);
+                    if (open != null && open.exists()) {
+                        b.setPositiveButton(isApk ? "安装" : "打开", (d, x) -> {
+                            if (isApk) installFile(open);
+                            else openWith(open, mime);
+                        });
+                    } else {
+                        b.setPositiveButton("知道了", null);
+                    }
+                    b.show();
                 });
             } catch (Exception e) {
                 ui.post(() -> {
@@ -414,6 +433,77 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    /** Copy a downloaded item into cache so it can be opened/installed via our content provider. */
+    private File copyToCache(ContentResolver cr, Uri src, String name) {
+        try (InputStream in = cr.openInputStream(src)) {
+            return writeCache(in, name);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private File copyToCache(File src, String name) {
+        try (InputStream in = new FileInputStream(src)) {
+            return writeCache(in, name);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private File writeCache(InputStream in, String name) throws IOException {
+        if (in == null) throw new IOException("无法读取下载文件");
+        File dir = getCacheDir();
+        File f = new File(dir, "dl_" + safeName(name));
+        // drop stale downloads so cache does not grow unbounded
+        File[] olds = dir.listFiles();
+        if (olds != null) {
+            for (File o : olds) {
+                if (o.isFile() && o.getName().startsWith("dl_") && !o.getName().equals(f.getName())) {
+                    //noinspection ResultOfMethodCallIgnored
+                    o.delete();
+                }
+            }
+        }
+        try (OutputStream out = new FileOutputStream(f)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        return f;
+    }
+
+    private static String safeName(String name) {
+        String s = name == null ? "download" : name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        return s.isEmpty() ? "download" : s;
+    }
+
+    private void openWith(File f, String mime) {
+        try {
+            Uri uri = Uri.parse("content://" + ApkProvider.AUTHORITY + "/" + f.getName());
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, TextUtils.isEmpty(mime) ? "*/*" : mime);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("没有可打开该文件的应用");
+        }
+    }
+
+    /** Ask for unknown-source permission if needed, then hand the apk to the system installer. */
+    private void installFile(File apk) {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            toast("请先允许本应用安装未知来源应用");
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception e) {
+                toast("无法打开设置：" + msgOf(e));
+            }
+            return;
+        }
+        doInstall(apk);
     }
 
     // --------------------------------------------------- multi-select -----
