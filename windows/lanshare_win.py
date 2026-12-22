@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lan-share Windows client (stdlib + tkinter, no third-party deps).
+"""lan-share Windows client (PySide6 / Qt for a modern dark UI).
 
 Modes
   LanShare.exe                -> open the list window
@@ -21,10 +21,16 @@ import sys
 import tempfile
 import threading
 import time
-import tkinter as tk
 import traceback
 import urllib.parse
-from tkinter import filedialog, messagebox, ttk
+
+from PySide6.QtCore import Qt, Signal, QTimer, QPoint
+from PySide6.QtGui import QFont, QCursor, QAction
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QScrollArea, QFrame, QLineEdit, QTextEdit, QDialog, QMessageBox,
+    QFileDialog, QProgressBar, QMenu,
+)
 
 APP_NAME = "LanShare"
 try:
@@ -119,6 +125,7 @@ def self_replace(new_exe: str) -> bool:
         "  ping -n 2 127.0.0.1 >nul\r\n"
         ")\r\n"
         ":done\r\n"
+        "ping -n 4 127.0.0.1 >nul\r\n"
         'start "" "%OLD%"\r\n'
         'del "%~f0"\r\n'
     )
@@ -129,6 +136,11 @@ def self_replace(new_exe: str) -> bool:
         with open(bat, "w", encoding="utf-8", errors="replace", newline="") as fh:
             fh.write(script)
     creation = 0x08000000 | 0x00000200  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    # A onefile PyInstaller app exports _PYI_* variables that make a child process
+    # reuse the parent's extraction dir.  These would be inherited by the relaunched
+    # exe, which then looks in the old (already deleted) _MEI folder and dies with
+    # "Failed to load Python DLL".  Strip them from the environment we spawn with.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("_PYI_")}
     # Redirect std handles to DEVNULL: a windowed (console-less) exe has no valid
     # std handles, and if cmd inherits them it can fail before running the batch.
     subprocess.Popen(
@@ -138,6 +150,7 @@ def self_replace(new_exe: str) -> bool:
         stderr=subprocess.DEVNULL,
         creationflags=creation,
         close_fds=True,
+        env=env,
     )
     log(f"self_replace: scheduled swap {new_exe} -> {old_exe}, exiting")
     return True
@@ -341,159 +354,584 @@ class Client:
                              headers={"Content-Type": "application/json"})
 
 
-# ---------------------------------------------------------------- GUI --------
-class App:
-    def __init__(self, root: tk.Tk):
-        self.root = root
+
+
+# ============================================================== Qt UI ========
+
+QSS = """
+* { font-family: "Segoe UI", "Microsoft YaHei UI", "Segoe UI Emoji", sans-serif;
+    font-size: 10.5pt; color: #EAF0F8; }
+QWidget#root { background: #0E1116; }
+QLabel { background: transparent; }
+QLabel#title { font-size: 23pt; font-weight: 800; color: #F2F6FC; }
+QLabel#sub { color: #8A94A6; font-size: 9.5pt; }
+QLabel#hint { color: #5B6472; font-size: 9pt; }
+QLabel#empty { color: #5B6472; font-size: 11pt; }
+QLabel#dropbanner { background: #16223a; border: 1px dashed #5B8CFF;
+    border-radius: 12px; padding: 16px; color: #A9C1FF; font-weight: 700; font-size: 11pt; }
+QPushButton { background: #171C24; border: 1px solid #242C38; border-radius: 10px;
+    padding: 7px 16px; color: #DCE3EE; }
+QPushButton:hover { background: #202836; border-color: #2E3846; }
+QPushButton:pressed { background: #151A22; }
+QPushButton#accent { background: #5B8CFF; border: 1px solid #5B8CFF; color: #0B0F16; font-weight: 700; }
+QPushButton#accent:hover { background: #7AA0FF; border-color: #7AA0FF; }
+QPushButton#accent:pressed { background: #4A7BEE; }
+QPushButton#danger { color: #FF6B6B; border-color: #33262B; }
+QPushButton#danger:hover { background: #2A1B20; border-color: #5A2A33; color: #FF8A8A; }
+QFrame#card { background: #171C24; border: 1px solid #242C38; border-radius: 14px; }
+QFrame#card:hover { background: #1B2130; border-color: #313C4C; }
+QFrame#card[selected="true"] { border: 1px solid #5B8CFF; background: #182134; }
+QLabel#cardtitle { font-size: 11pt; font-weight: 600; color: #EAF0F8; }
+QLabel#cardmeta { color: #8A94A6; font-size: 9pt; }
+QLabel#chev { color: #4A5260; font-size: 18pt; }
+QScrollArea { border: none; background: transparent; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: #2A333F; border-radius: 5px; min-height: 32px; }
+QScrollBar::handle:vertical:hover { background: #3A4655; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QLineEdit, QTextEdit { background: #10151C; border: 1px solid #242C38; border-radius: 8px;
+    padding: 8px 10px; selection-background-color: #5B8CFF; selection-color: #0B0F16; }
+QLineEdit:focus, QTextEdit:focus { border-color: #5B8CFF; }
+QDialog { background: #0E1116; }
+QMenu { background: #171C24; border: 1px solid #242C38; padding: 6px; }
+QMenu::item { padding: 8px 22px; border-radius: 6px; }
+QMenu::item:selected { background: #5B8CFF; color: #0B0F16; }
+QProgressBar { background: #171C24; border: none; border-radius: 6px; height: 8px; }
+QProgressBar::chunk { background: #5B8CFF; border-radius: 6px; }
+"""
+
+
+def _dark_title(hwnd: int):
+    try:
+        import ctypes
+        v = ctypes.c_int(1)
+        for attr in (20, 19):
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+    except Exception:
+        pass
+
+
+class DarkBox(QMessageBox):
+    """Message box whose native title bar is dark too, matching the app."""
+
+    def __init__(self, parent, icon, text: str):
+        super().__init__(parent)
+        self.setIcon(icon)
+        self.setWindowTitle(APP_NAME)
+        self.setText(text)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        _dark_title(int(self.winId()))
+
+
+def _message(parent, icon, text: str):
+    box = DarkBox(parent, icon, text)
+    box.addButton("确定", QMessageBox.AcceptRole)
+    box.exec()
+
+
+def _info(parent, text: str):
+    _message(parent, QMessageBox.Information, text)
+
+
+def _warn(parent, text: str):
+    _message(parent, QMessageBox.Warning, text)
+
+
+def _err(parent, text: str):
+    _message(parent, QMessageBox.Critical, text)
+
+
+def _confirm(parent, text: str) -> bool:
+    box = DarkBox(parent, QMessageBox.Question, text)
+    yes = box.addButton("确定", QMessageBox.AcceptRole)
+    box.addButton("取消", QMessageBox.RejectRole)
+    box.setDefaultButton(yes)
+    box.exec()
+    return box.clickedButton() is yes
+
+
+def _meta(it: dict) -> str:
+    parts = []
+    if it.get("kind") == "text":
+        parts.append("文字")
+    else:
+        parts.append(human_size(it.get("size")))
+    parts.append(fmt_time(it.get("created_at") or 0))
+    src = it.get("src") or ""
+    if src:
+        parts.append(src)
+    return "  ·  ".join(parts)
+
+
+class Card(QFrame):
+    clicked = Signal(str)
+    activated = Signal(str)
+    context = Signal(str, object)
+
+    def __init__(self, it: dict):
+        super().__init__()
+        self.item = it
+        self.setObjectName("card")
+        self.setProperty("selected", False)
+        self.setCursor(QCursor(Qt.PointingHandCursor))
+        self.setMinimumHeight(66)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 12, 12, 12)
+        lay.setSpacing(12)
+
+        is_text = it.get("kind") == "text"
+        badge = QLabel("📝" if is_text else "📄")
+        badge.setFixedSize(44, 44)
+        badge.setAlignment(Qt.AlignCenter)
+        badge.setStyleSheet(
+            "font-size:15pt; border-radius:12px; background:%s;"
+            % ("#2A2350" if is_text else "#1C2A4A"))
+        lay.addWidget(badge)
+
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        title = QLabel(it.get("name") or "(未命名)")
+        title.setObjectName("cardtitle")
+        meta = QLabel(_meta(it))
+        meta.setObjectName("cardmeta")
+        col.addWidget(title)
+        col.addWidget(meta)
+        lay.addLayout(col, 1)
+
+        chev = QLabel("›")
+        chev.setObjectName("chev")
+        lay.addWidget(chev)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit(self.item["id"])
+        super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        self.activated.emit(self.item["id"])
+
+    def contextMenuEvent(self, e):
+        self.context.emit(self.item["id"], e.globalPos())
+
+
+class MainWindow(QWidget):
+    status_sig = Signal(str)
+    items_sig = Signal(list)
+    upload_done_sig = Signal(int, list)
+    error_sig = Signal(str)
+    info_sig = Signal(str)
+    update_avail_sig = Signal(dict)
+
+    def __init__(self):
+        super().__init__()
         self.client = Client()
         self.items: list[dict] = []
-        self.by_iid: dict[str, dict] = {}
+        self.cards: dict[str, Card] = {}
+        self.selected_id = None
         self.busy = False
         self._refreshing = False
-        self._last_version = ""
+        self._last_sig = ""
 
-        self._apply_theme(root)
-        root.title(f"{APP_NAME} {VERSION}")
-        root.geometry("900x580")
-        root.minsize(700, 440)
+        self.setObjectName("root")
+        self.setWindowTitle(f"{APP_NAME} {VERSION}")
+        self.resize(940, 620)
+        self.setMinimumSize(720, 480)
+        self.setAcceptDrops(True)
+        self.setStyleSheet(QSS)
 
-        header = ttk.Frame(root, padding=(20, 16, 20, 4))
-        header.pack(fill="x")
-        ttk.Label(header, text="LanShare", style="Title.TLabel").pack(side="left")
-        self.btn_refresh = ttk.Button(header, text="刷新", style="Accent.TButton", command=self.refresh)
-        self.btn_refresh.pack(side="right")
-        self.btn_update = ttk.Button(header, text="更新", command=self.on_check_update)
-        self.btn_update.pack(side="right", padx=(0, 8))
+        self._build()
 
-        sb = ttk.Frame(root, padding=(20, 0, 20, 10))
-        sb.pack(fill="x")
-        self.status = tk.StringVar(value="正在查找服务端…")
-        ttk.Label(sb, textvariable=self.status, style="Sub.TLabel").pack(side="left")
+        self.status_sig.connect(self._set_status)
+        self.items_sig.connect(self._on_items)
+        self.upload_done_sig.connect(self._on_upload_done)
+        self.error_sig.connect(lambda m: _err(self, m))
+        self.info_sig.connect(lambda m: _info(self, m))
+        self.update_avail_sig.connect(self._show_update_available)
 
-        wrap = ttk.Frame(root, padding=(14, 0, 14, 6))
-        wrap.pack(fill="both", expand=True)
-        cols = ("kind", "name", "size", "time", "src")
-        self.tree = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse")
-        for cid, text, width, anchor in (
-            ("kind", "类型", 60, "center"),
-            ("name", "名称", 450, "w"),
-            ("size", "大小", 96, "e"),
-            ("time", "时间", 120, "center"),
-            ("src", "来源", 70, "center"),
-        ):
-            self.tree.heading(cid, text=text)
-            self.tree.column(cid, width=width, anchor=anchor, stretch=(cid == "name"))
-        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=scroll.set)
-        scroll.pack(side="right", fill="y")
-        self.tree.pack(side="left", fill="both", expand=True)
-        self.tree.bind("<Double-1>", lambda e: self.on_download())
+        QTimer.singleShot(0, self.refresh)
+        QTimer.singleShot(700, self._dark_titlebar)
+        QTimer.singleShot(1500, self._auto_check_update)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(lambda: self.refresh(silent=True))
+        self._timer.start(5000)
 
-        btns = ttk.Frame(root, padding=(14, 6, 14, 4))
-        btns.pack(fill="x")
-        ttk.Button(btns, text="上传文件", style="Accent.TButton", command=self.on_upload).pack(side="left")
-        ttk.Button(btns, text="新建文字", command=self.on_new_text).pack(side="left", padx=8)
-        ttk.Button(btns, text="下载 / 查看", command=self.on_download).pack(side="left")
-        ttk.Button(btns, text="复制文字", command=self.on_copy_text).pack(side="left", padx=8)
-        ttk.Button(btns, text="删除", style="Danger.TButton", command=self.on_delete).pack(side="left")
+    # -- build ------------------------------------------------------------
+    def _build(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 12)
+        root.setSpacing(10)
 
-        ttk.Label(root, text="把文件直接拖到 LanShare.exe 图标上即可上传 · 双击条目下载 / 查看",
-                  style="Sub.TLabel", padding=(20, 0, 20, 12)).pack(fill="x")
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(2)
+        title = QLabel("LanShare")
+        title.setObjectName("title")
+        self.status = QLabel("正在查找服务端…")
+        self.status.setObjectName("sub")
+        tcol.addWidget(title)
+        tcol.addWidget(self.status)
+        hdr.addLayout(tcol)
+        hdr.addStretch(1)
+        self.btn_update = QPushButton("更新")
+        self.btn_update.clicked.connect(self.on_check_update)
+        self.btn_refresh = QPushButton("刷新")
+        self.btn_refresh.setObjectName("accent")
+        self.btn_refresh.clicked.connect(lambda: self.refresh())
+        hdr.addWidget(self.btn_update)
+        hdr.addWidget(self.btn_refresh)
+        root.addLayout(hdr)
 
-        self.refresh()
-        self.root.after(5000, self._auto_refresh)
-        self.root.after(1500, self._auto_check_update)
-        self.root.after(60, self._dark_titlebar)
+        self.drop_banner = QLabel("松开鼠标即可上传到局域网")
+        self.drop_banner.setObjectName("dropbanner")
+        self.drop_banner.setAlignment(Qt.AlignCenter)
+        self.drop_banner.hide()
+        root.addWidget(self.drop_banner)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setAcceptDrops(False)
+        holder = QWidget()
+        holder.setAcceptDrops(False)
+        self.listlay = QVBoxLayout(holder)
+        self.listlay.setContentsMargins(2, 2, 2, 2)
+        self.listlay.setSpacing(10)
+        self.listlay.addStretch(1)
+        scroll.setWidget(holder)
+        root.addWidget(scroll, 1)
+
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        self.btn_upload = QPushButton("上传文件")
+        self.btn_upload.setObjectName("accent")
+        self.btn_upload.clicked.connect(self.on_upload)
+        b_new = QPushButton("新建文字")
+        b_new.clicked.connect(self.on_new_text)
+        self.btn_dl = QPushButton("下载 / 查看")
+        self.btn_dl.clicked.connect(self.on_download)
+        self.btn_copy = QPushButton("复制文字")
+        self.btn_copy.clicked.connect(self.on_copy_text)
+        b_del = QPushButton("删除")
+        b_del.setObjectName("danger")
+        b_del.clicked.connect(self.on_delete)
+        for b in (self.btn_upload, b_new, self.btn_dl, self.btn_copy, b_del):
+            b.setMinimumHeight(36)
+            b.setCursor(QCursor(Qt.PointingHandCursor))
+            brow.addWidget(b)
+        brow.addStretch(1)
+        root.addLayout(brow)
+
+        hint = QLabel("拖文件到窗口内即可上传 · 双击条目下载 / 查看 · 右键更多操作")
+        hint.setObjectName("hint")
+        root.addWidget(hint)
 
     def _dark_titlebar(self):
-        try:
-            import ctypes
-            self.root.update_idletasks()
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
-            v = ctypes.c_int(1)
-            for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new / legacy)
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
-        except Exception:
-            pass
+        _dark_title(int(self.winId()))
 
-    def _apply_theme(self, root):
-        C_BG, C_CARD, C_TEXT, C_SUB, C_ACCENT = "#0E1116", "#171C24", "#EAF0F8", "#8A94A6", "#5B8CFF"
-        root.configure(bg=C_BG)
-        s = ttk.Style(root)
-        try:
-            s.theme_use("clam")
-        except tk.TclError:
-            pass
-        base = ("Segoe UI", 10)
-        s.configure(".", background=C_BG, foreground=C_TEXT, font=base)
-        s.configure("TFrame", background=C_BG)
-        s.configure("TLabel", background=C_BG, foreground=C_TEXT, font=base)
-        s.configure("Title.TLabel", background=C_BG, foreground=C_TEXT, font=("Segoe UI Semibold", 20))
-        s.configure("Sub.TLabel", background=C_BG, foreground=C_SUB, font=("Segoe UI", 9))
-        s.configure("TButton", background=C_CARD, foreground=C_TEXT, borderwidth=0,
-                    focusthickness=0, focuscolor=C_CARD, padding=(14, 8), font=base)
-        s.map("TButton", background=[("active", "#222A36"), ("pressed", "#2A333F")])
-        s.configure("Accent.TButton", background=C_ACCENT, foreground="#0E1116", borderwidth=0,
-                    focusthickness=0, focuscolor=C_ACCENT, padding=(16, 8),
-                    font=("Segoe UI Semibold", 10))
-        s.map("Accent.TButton", background=[("active", "#7AA0FF"), ("pressed", "#4A7BEE")],
-              foreground=[("active", "#0E1116"), ("pressed", "#0E1116")])
-        s.configure("Treeview", background=C_CARD, fieldbackground=C_CARD, foreground=C_TEXT,
-                    rowheight=36, borderwidth=0, font=base)
-        s.map("Treeview", background=[("selected", C_ACCENT)], foreground=[("selected", "#0E1116")])
-        s.configure("Treeview.Heading", background="#12161C", foreground="#9AA6B8", relief="flat",
-                    font=("Segoe UI", 9, "bold"), padding=(8, 9))
-        s.map("Treeview.Heading", background=[("active", "#1B212B")])
-        s.configure("Vertical.TScrollbar", background=C_CARD, troughcolor=C_BG,
-                    borderwidth=0, arrowcolor=C_SUB)
-        s.configure("TScrollbar", background=C_CARD, troughcolor=C_BG, bordercolor=C_BG,
-                    darkcolor=C_CARD, lightcolor=C_CARD, arrowcolor=C_SUB, relief="flat")
-        s.map("TScrollbar", background=[("active", "#222A36")])
-        s.configure("Danger.TButton", background=C_CARD, foreground="#FF6B6B", borderwidth=0,
-                    focusthickness=0, focuscolor=C_CARD, padding=(14, 8), font=base)
-        s.map("Danger.TButton", background=[("active", "#3A2328"), ("pressed", "#4A2A31")],
-              foreground=[("active", "#FF8A8A")])
+    # -- drag & drop ------------------------------------------------------
+    def dragEnterEvent(self, e):
+        md = e.mimeData()
+        if md.hasUrls() and any(u.isLocalFile() for u in md.urls()):
+            e.acceptProposedAction()
+            self.drop_banner.show()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragLeaveEvent(self, e):
+        self.drop_banner.hide()
+
+    def dropEvent(self, e):
+        self.drop_banner.hide()
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        files = [p for p in paths if os.path.isfile(p)]
+        folders = [p for p in paths if os.path.isdir(p)]
+        if not files and folders:
+            _info(self, "暂不支持拖入文件夹，请拖文件。")
+            return
+        if files:
+            self._upload_paths(files)
+        e.acceptProposedAction()
 
     # -- helpers ----------------------------------------------------------
     def _set_status(self, text: str):
-        self.status.set(text)
+        self.status.setText(text)
+
+    def _select(self, item_id):
+        self.selected_id = item_id
+        for cid, c in self.cards.items():
+            c.setProperty("selected", cid == item_id)
+            c.style().unpolish(c)
+            c.style().polish(c)
 
     def _selected(self) -> dict | None:
-        sel = self.tree.selection()
-        if not sel:
+        if not self.selected_id:
             return None
-        return self.by_iid.get(sel[0])
+        for it in self.items:
+            if it.get("id") == self.selected_id:
+                return it
+        return None
+
+    def _clear_cards(self):
+        while self.listlay.count():
+            item = self.listlay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.cards.clear()
 
     def _render(self, items: list[dict]):
         self.items = items
-        sig = "|".join(f"{i['id']}:{i['created_at']}" for i in items)
-        if sig == self._last_version:
+        sig = "|".join(f"{i.get('id')}:{i.get('created_at')}" for i in items)
+        if sig == self._last_sig:
             return
-        self._last_version = sig
-        sel_id = None
-        cur = self._selected()
-        if cur:
-            sel_id = cur["id"]
-        self.tree.delete(*self.tree.get_children())
-        self.by_iid.clear()
+        self._last_sig = sig
+        self._clear_cards()
+        if not items:
+            empty = QLabel("这里还空着 —— 拖文件进来，或点下方「上传文件 / 新建文字」")
+            empty.setObjectName("empty")
+            empty.setAlignment(Qt.AlignCenter)
+            self.listlay.addWidget(empty)
+            self.listlay.addStretch(1)
+            return
         for it in items:
-            iid = self.tree.insert("", "end", values=(
-                "文字" if it["kind"] == "text" else "文件",
-                ("📝 " if it["kind"] == "text" else "📄 ") + it["name"],
-                human_size(it.get("size")),
-                fmt_time(it["created_at"]),
-                it.get("src") or "",
-            ))
-            self.by_iid[iid] = it
-            if sel_id and it["id"] == sel_id:
-                self.tree.selection_set(iid)
+            card = Card(it)
+            card.clicked.connect(self._select)
+            card.activated.connect(self._on_card_activated)
+            card.context.connect(self._on_card_context)
+            if it.get("id") == self.selected_id:
+                card.setProperty("selected", True)
+            self.cards[it["id"]] = card
+            self.listlay.addWidget(card)
+        self.listlay.addStretch(1)
 
-    def _auto_refresh(self):
-        if not self.busy:
-            self.refresh(silent=True)
-        self.root.after(5000, self._auto_refresh)
+    def _on_card_activated(self, item_id):
+        self._select(item_id)
+        self.on_download()
 
-    # -- self-update -------------------------------------------------------
+    def _on_card_context(self, item_id, gpos):
+        self._select(item_id)
+        it = self._selected()
+        if not it:
+            return
+        menu = QMenu(self)
+        if it.get("kind") == "text":
+            a_copy = menu.addAction("复制文字")
+            a_copy.triggered.connect(self.on_copy_text)
+            a_view = menu.addAction("查看")
+            a_view.triggered.connect(self.on_download)
+        else:
+            a_dl = menu.addAction("下载")
+            a_dl.triggered.connect(self.on_download)
+        menu.addSeparator()
+        a_del = menu.addAction("删除")
+        a_del.triggered.connect(self.on_delete)
+        menu.exec(gpos)
+
+    # -- list refresh -----------------------------------------------------
+    def _on_items(self, items):
+        self._refreshing = False
+        self._render(items)
+        self._set_status(f"已连接 {self.client.base}   ·   {len(items)} 条")
+
+    def refresh(self, silent: bool = False):
+        if self._refreshing:
+            return
+        self._refreshing = True
+        if not silent:
+            self._set_status("正在查找服务端…")
+
+        def work():
+            try:
+                if not self.client.health():
+                    raise ServerError("服务端无法访问")
+                items = self.client.list_items()
+                self.items_sig.emit(items)
+            except Exception as exc:  # noqa: BLE001
+                self._refreshing = False
+                self.status_sig.emit(f"未连接：{exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # -- upload -----------------------------------------------------------
+    def on_upload(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "选择要上传的文件")
+        if paths:
+            self._upload_paths(paths)
+
+    def _upload_paths(self, paths: list[str]):
+        if self.busy:
+            _info(self, "正在处理上一个任务，请稍候")
+            return
+        self.busy = True
+        self._set_status(f"正在上传 {len(paths)} 个文件…")
+
+        def work():
+            ok, fail = 0, []
+            for p in paths:
+                name = os.path.basename(p)
+                try:
+                    self.client.upload_file(
+                        p, progress=lambda d, t, n=name: self.status_sig.emit(
+                            f"上传 {n}  {int(100 * d / t) if t else 0}%"))
+                    ok += 1
+                except Exception as exc:  # noqa: BLE001
+                    log(f"upload failed {p}: {exc}")
+                    fail.append(f"{name}：{exc}")
+            self.upload_done_sig.emit(ok, fail)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_upload_done(self, ok: int, fail: list):
+        self.busy = False
+        if fail:
+            _warn(self, f"成功 {ok} 个，失败 {len(fail)} 个：\n\n" + "\n".join(fail[:6]))
+        else:
+            self._set_status(f"已上传 {ok} 个文件")
+        self.refresh(silent=True)
+
+    # -- new text ---------------------------------------------------------
+    def on_new_text(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("新建文字")
+        dlg.resize(560, 420)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(8)
+        v.addWidget(QLabel("标题（可选）"))
+        title = QLineEdit()
+        v.addWidget(title)
+        v.addWidget(QLabel("内容"))
+        body = QTextEdit()
+        v.addWidget(body, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        cancel = QPushButton("取消")
+        send = QPushButton("发送")
+        send.setObjectName("accent")
+        cancel.clicked.connect(dlg.reject)
+        row.addWidget(cancel)
+        row.addWidget(send)
+        v.addLayout(row)
+
+        def submit():
+            text = body.toPlainText().strip()
+            if not text:
+                _info(dlg, "内容不能为空")
+                return
+            t = title.text().strip()
+            dlg.accept()
+            self._post_text(text, t)
+
+        send.clicked.connect(submit)
+        dlg.exec()
+
+    def _post_text(self, text: str, title: str):
+        self._set_status("正在发送文字…")
+
+        def work():
+            try:
+                self.client.add_text(text, title)
+                self.status_sig.emit("已新建文字")
+                self.items_sig.emit(self.client.list_items())
+            except Exception as exc:  # noqa: BLE001
+                self.error_sig.emit(f"发送失败：{exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # -- copy / download / delete ----------------------------------------
+    def on_copy_text(self):
+        it = self._selected()
+        if not it:
+            _info(self, "先在列表里选中一条")
+            return
+        if it.get("kind") != "text":
+            _info(self, "这条不是文字，无法复制内容")
+            return
+        QApplication.clipboard().setText(it.get("text") or "")
+        self._set_status("已复制文字到剪贴板")
+
+    def on_download(self):
+        it = self._selected()
+        if not it:
+            _info(self, "先在列表里选中一条")
+            return
+        if it.get("kind") == "text":
+            self._show_text(it)
+            return
+        downloads = os.path.join(os.path.expanduser("~"), "Downloads")
+        os.makedirs(downloads, exist_ok=True)
+        dest, _ = QFileDialog.getSaveFileName(
+            self, "保存到", os.path.join(downloads, it["name"]))
+        if not dest:
+            return
+        self._set_status(f"正在下载 {it['name']}…")
+
+        def work():
+            try:
+                self.client.download_item(it["id"], dest)
+                self.status_sig.emit(f"已保存到 {dest}")
+            except Exception as exc:  # noqa: BLE001
+                self.error_sig.emit(f"下载失败：{exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_text(self, it: dict):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(it.get("name") or "文字")
+        dlg.resize(640, 500)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(16, 16, 16, 16)
+        v.setSpacing(10)
+        box = QTextEdit()
+        box.setPlainText(it.get("text") or "")
+        box.setReadOnly(True)
+        v.addWidget(box, 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+
+        def copy():
+            QApplication.clipboard().setText(it.get("text") or "")
+            self._set_status("已复制文字到剪贴板")
+
+        close = QPushButton("关闭")
+        cbtn = QPushButton("复制")
+        cbtn.setObjectName("accent")
+        close.clicked.connect(dlg.reject)
+        cbtn.clicked.connect(copy)
+        row.addWidget(close)
+        row.addWidget(cbtn)
+        v.addLayout(row)
+        dlg.exec()
+
+    def on_delete(self):
+        it = self._selected()
+        if not it:
+            _info(self, "先在列表里选中一条")
+            return
+        if not _confirm(self, f"确定删除「{it['name']}」？\n删除后其他设备也将看不到。"):
+            return
+
+        def work():
+            try:
+                self.client.delete_item(it["id"])
+                self.status_sig.emit("已删除")
+                self.items_sig.emit(self.client.list_items())
+            except Exception as exc:  # noqa: BLE001
+                self.error_sig.emit(f"删除失败：{exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # -- self update ------------------------------------------------------
     def _auto_check_update(self):
         def work():
             try:
@@ -503,12 +941,13 @@ class App:
                 return
             w = (info or {}).get("windows") or {}
             if w.get("version") and is_newer(w["version"], VERSION):
-                self.root.after(0, lambda: self._show_update_available(w))
+                self.update_avail_sig.emit(w)
+
         threading.Thread(target=work, daemon=True).start()
 
     def on_check_update(self):
         if self.busy:
-            messagebox.showinfo(APP_NAME, "正在处理其它任务，请稍候")
+            _info(self, "正在处理其它任务，请稍候")
             return
         self._set_status("正在检查更新…")
 
@@ -516,33 +955,30 @@ class App:
             try:
                 info = self.client.version_info()
             except Exception as exc:  # noqa: BLE001
-                self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"检查更新失败：{e}"))
+                self.error_sig.emit(f"检查更新失败：{exc}")
                 return
             w = (info or {}).get("windows") or {}
             if not w.get("version"):
-                self.root.after(0, lambda: self._set_status("服务端未发布 Windows 版本"))
+                self.status_sig.emit("服务端未发布 Windows 版本")
                 return
             if is_newer(w["version"], VERSION):
-                self.root.after(0, lambda: self._prompt_update(w))
+                self.update_avail_sig.emit(w)
             else:
-                self.root.after(0, lambda: (
-                    self._set_status(f"已是最新版本 {VERSION}"),
-                    messagebox.showinfo(APP_NAME, f"当前已是最新版本 {VERSION}")))
+                self.status_sig.emit(f"已是最新版本 {VERSION}")
+                self.info_sig.emit(f"当前已是最新版本 {VERSION}")
 
         threading.Thread(target=work, daemon=True).start()
 
     def _show_update_available(self, w: dict):
         self._set_status(f"发现新版本 {w['version']}（当前 {VERSION}）")
-        self.btn_update.configure(text=f"升级到 {w['version']}")
-
-    def _prompt_update(self, w: dict):
+        self.btn_update.setText(f"升级到 {w['version']}")
         notes = (w.get("notes") or "").strip()
         msg = f"发现新版本 {w['version']}（当前 {VERSION}）。"
         if notes:
             msg += f"\n\n{notes}"
         msg += "\n\n现在下载并升级？程序会自动重启。"
-        self._show_update_available(w)
-        if messagebox.askyesno(APP_NAME, msg):
+        log(f"update prompt available={w.get('version')}")
+        if _confirm(self, msg):
             self._do_update(w)
 
     def _do_update(self, w: dict):
@@ -553,252 +989,92 @@ class App:
             try:
                 def prog(done, total):
                     pct = 100.0 * done / total if total else 0.0
-                    self.root.after(0, lambda: self._set_status(f"正在下载 {w['version']}  {pct:.0f}%"))
+                    self.status_sig.emit(f"正在下载 {w['version']}  {pct:.0f}%")
                 tmp = download_and_verify(self.client, w, prog)
             except Exception as exc:  # noqa: BLE001
                 self.busy = False
-                self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"下载失败：{e}"))
+                self.error_sig.emit(f"下载失败：{exc}")
                 return
-            self.root.after(0, lambda: self._finish_update(tmp, w))
+            self._update_tmp = tmp
+            self._update_info = w
+            QTimer.singleShot(0, lambda: self._finish_update(tmp, w))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _finish_update(self, tmp: str, w: dict):
         if not getattr(sys, "frozen", False):
             self.busy = False
-            messagebox.showinfo(APP_NAME, f"已下载到：\n{tmp}\n\n（源码模式不会自动替换；打包成 exe 后即可自升级）")
+            _info(self, f"已下载到：\n{tmp}\n\n（源码模式不会自动替换；打包成 exe 后即可自升级）")
             return
-        messagebox.showinfo(APP_NAME, f"新版本 {w['version']} 已下载并通过校验，程序即将重启完成升级。")
-
-        def go():
-            if self_replace(tmp):
-                os._exit(0)
-            else:
-                self.busy = False
-                messagebox.showerror(APP_NAME, "无法自动替换（需以打包后的 exe 运行）")
-
-        self.root.after(300, go)
-
-    # -- actions ----------------------------------------------------------
-    def refresh(self, silent: bool = False):
-        if self._refreshing:
-            return
-        self._refreshing = True
-
-        def work():
-            try:
-                if not self.client.health():
-                    raise ServerError("服务端无法访问")
-                items = self.client.list_items()
-                self.root.after(0, lambda: self._refresh_done(items, None))
-            except Exception as exc:  # noqa: BLE001
-                self.root.after(0, lambda e=exc: self._refresh_done(None, e))
-
-        threading.Thread(target=work, daemon=True).start()
-        if not silent:
-            self._set_status("正在查找服务端…")
-
-    def _refresh_done(self, items, err):
-        self._refreshing = False
-        if err is not None:
-            self._set_status(f"未连接：{err}")
-            return
-        self._render(items)
-        self._set_status(f"已连接 {self.client.base}  ·  {len(items)} 条")
-
-    def on_upload(self):
-        paths = filedialog.askopenfilenames(title="选择要上传的文件")
-        if not paths:
-            return
-        self._upload_paths(list(paths))
-
-    def _upload_paths(self, paths: list[str]):
-        if self.busy:
-            messagebox.showinfo(APP_NAME, "正在处理上一个任务，请稍候")
-            return
-        self.busy = True
-        self._set_status(f"正在上传 {len(paths)} 个文件…")
-
-        def work():
-            ok, fail = 0, []
-            for p in paths:
-                try:
-                    self.client.upload_file(p)
-                    ok += 1
-                except Exception as exc:  # noqa: BLE001
-                    log(f"upload failed {p}: {exc}")
-                    fail.append(f"{os.path.basename(p)}：{exc}")
-            self.root.after(0, lambda: self._upload_done(ok, fail))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _upload_done(self, ok: int, fail: list[str]):
+        _info(self, f"新版本 {w['version']} 已下载并通过校验，程序即将重启完成升级。")
+        if self_replace(tmp):
+            os._exit(0)
         self.busy = False
-        if fail:
-            messagebox.showwarning(APP_NAME, f"成功 {ok} 个，失败 {len(fail)} 个：\n\n" + "\n".join(fail[:6]))
-        else:
-            self._set_status(f"已上传 {ok} 个文件")
-        self.refresh(silent=True)
-
-    def on_new_text(self):
-        win = tk.Toplevel(self.root)
-        win.title("新建文字")
-        win.geometry("520x360")
-        win.transient(self.root)
-        ttk.Label(win, text="标题（可选）").pack(anchor="w", padx=10, pady=(10, 2))
-        title_var = tk.StringVar()
-        ttk.Entry(win, textvariable=title_var).pack(fill="x", padx=10)
-        ttk.Label(win, text="内容").pack(anchor="w", padx=10, pady=(8, 2))
-        box = tk.Text(win, wrap="word")
-        box.pack(fill="both", expand=True, padx=10, pady=(0, 8))
-
-        def submit():
-            text = box.get("1.0", "end").strip()
-            if not text:
-                messagebox.showinfo(APP_NAME, "内容不能为空", parent=win)
-                return
-            title = title_var.get().strip()
-            win.destroy()
-
-            def work():
-                try:
-                    self.client.add_text(text, title)
-                    self.root.after(0, lambda: (self._set_status("已新建文字"), self.refresh(silent=True)))
-                except Exception as exc:  # noqa: BLE001
-                    self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"发送失败：{e}"))
-
-            threading.Thread(target=work, daemon=True).start()
-
-        row = ttk.Frame(win)
-        row.pack(fill="x", padx=10, pady=(0, 10))
-        ttk.Button(row, text="发送", command=submit).pack(side="right")
-        ttk.Button(row, text="取消", command=win.destroy).pack(side="right", padx=6)
-
-    def on_copy_text(self):
-        it = self._selected()
-        if not it:
-            messagebox.showinfo(APP_NAME, "先选中一条")
-            return
-        if it["kind"] != "text":
-            messagebox.showinfo(APP_NAME, "这条不是文字，无法复制内容")
-            return
-        self.root.clipboard_clear()
-        self.root.clipboard_append(it.get("text") or "")
-        self.root.update_idletasks()
-        self._set_status("已复制文字到剪贴板")
-
-    def on_download(self):
-        it = self._selected()
-        if not it:
-            messagebox.showinfo(APP_NAME, "先选中一条")
-            return
-        if it["kind"] == "text":
-            self._show_text(it)
-            return
-        downloads = os.path.join(os.path.expanduser("~"), "Downloads")
-        os.makedirs(downloads, exist_ok=True)
-        default = os.path.join(downloads, it["name"])
-        dest = filedialog.asksaveasfilename(initialdir=downloads, initialfile=it["name"],
-                                            title="保存到")
-        if not dest:
-            return
-        self._set_status(f"正在下载 {it['name']}…")
-
-        def work():
-            try:
-                self.client.download_item(it["id"], dest)
-                self.root.after(0, lambda: self._set_status(f"已保存到 {dest}"))
-            except Exception as exc:  # noqa: BLE001
-                self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"下载失败：{e}"))
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _show_text(self, it: dict):
-        win = tk.Toplevel(self.root)
-        win.title(it["name"])
-        win.geometry("620x480")
-        win.configure(bg="#0E1116")
-        win.transient(self.root)
-        text = it.get("text") or ""
-        box = tk.Text(win, wrap="word", bg="#171C24", fg="#EAF0F8", insertbackground="#EAF0F8",
-                      relief="flat", padx=14, pady=12, font=("Segoe UI", 11))
-        box.insert("1.0", text)
-        box.configure(state="disabled")
-        box.pack(fill="both", expand=True, padx=12, pady=(12, 8))
-
-        def copy():
-            self.root.clipboard_clear()
-            self.root.clipboard_append(text)
-            self.root.update_idletasks()
-            self._set_status("已复制文字到剪贴板")
-
-        row = ttk.Frame(win, padding=(12, 0, 12, 12))
-        row.pack(fill="x")
-        ttk.Button(row, text="复制", style="Accent.TButton", command=copy).pack(side="right")
-        ttk.Button(row, text="关闭", command=win.destroy).pack(side="right", padx=8)
-
-    def on_delete(self):
-        it = self._selected()
-        if not it:
-            messagebox.showinfo(APP_NAME, "先选中一条")
-            return
-        if not messagebox.askyesno(APP_NAME, f"确定删除「{it['name']}」？\n删除后其他设备也将看不到。"):
-            return
-
-        def work():
-            try:
-                self.client.delete_item(it["id"])
-                self.root.after(0, lambda: (self._set_status("已删除"), self.refresh(silent=True)))
-            except Exception as exc:  # noqa: BLE001
-                self.root.after(0, lambda e=exc: messagebox.showerror(APP_NAME, f"删除失败：{e}"))
-
-        threading.Thread(target=work, daemon=True).start()
+        _err(self, "无法自动替换（需以打包后的 exe 运行）")
 
 
-# ------------------------------------------------------- drag-drop upload -----
-def run_upload_mode(paths: list[str]):
-    """Tiny progress window, uploads every file, then exits."""
-    root = tk.Tk()
-    root.title(f"{APP_NAME} 上传")
-    root.geometry("420x140")
-    root.resizable(False, False)
-    var = tk.StringVar(value="准备上传…")
-    ttk.Label(root, textvariable=var, padding=12).pack(anchor="w")
-    bar = ttk.Progressbar(root, maximum=100)
-    bar.pack(fill="x", padx=12, pady=(0, 12))
+class UploadWindow(QWidget):
+    progress_sig = Signal(str, int)
+    finished_sig = Signal(int, list)
 
-    n_ok = [0]
-    failures: list[str] = []
+    def __init__(self, paths: list[str]):
+        super().__init__()
+        self.paths = paths
+        self.setObjectName("root")
+        self.setStyleSheet(QSS)
+        self.setWindowTitle(f"{APP_NAME} 上传")
+        self.resize(460, 150)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 16, 18, 16)
+        v.setSpacing(10)
+        self.lab = QLabel("准备上传…")
+        self.lab.setObjectName("cardtitle")
+        v.addWidget(self.lab)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(8)
+        v.addWidget(self.bar)
+        self.progress_sig.connect(self._on_prog)
+        self.finished_sig.connect(self._on_done)
+        threading.Thread(target=self._work, daemon=True).start()
 
-    def work():
+    def _on_prog(self, text: str, pct: int):
+        self.lab.setText(text)
+        self.bar.setValue(pct)
+
+    def _work(self):
         client = Client()
-        for idx, path in enumerate(paths, 1):
-            name = os.path.basename(path)
-            if os.path.isdir(path):
-                failures.append(f"{name}：不支持文件夹")
+        ok, fail = 0, []
+        for idx, p in enumerate(self.paths, 1):
+            name = os.path.basename(p)
+            if os.path.isdir(p):
+                fail.append(f"{name}：不支持文件夹")
                 continue
             try:
-                def prog(done, total, i=idx, n=name):
-                    pct = 100.0 * done / total if total else 100.0
-                    root.after(0, lambda: (var.set(f"[{i}/{len(paths)}] 上传 {n}  {pct:.0f}%"),
-                                            bar.configure(value=pct)))
-                client.upload_file(path, progress=prog)
-                n_ok[0] += 1
+                self.client_upload(client, p, idx, name)
+                ok += 1
             except Exception as exc:  # noqa: BLE001
-                log(f"drag upload failed {path}: {exc}")
-                failures.append(f"{name}：{exc}")
-        root.after(0, finish)
+                log(f"drag upload failed {p}: {exc}")
+                fail.append(f"{name}：{exc}")
+        self.finished_sig.emit(ok, fail)
 
-    def finish():
-        if failures:
-            var.set(f"完成 {n_ok[0]} 个，失败 {len(failures)} 个")
-            messagebox.showwarning(APP_NAME, "失败：\n\n" + "\n".join(failures[:8]))
+    def client_upload(self, client: Client, p: str, idx: int, name: str):
+        total_n = len(self.paths)
+
+        def prog(done, total):
+            pct = int(100 * done / total) if total else 100
+            self.progress_sig.emit(f"[{idx}/{total_n}] 上传 {name}  {pct}%", pct)
+
+        client.upload_file(p, progress=prog)
+
+    def _on_done(self, ok: int, fail: list):
+        if fail:
+            self.lab.setText(f"完成 {ok} 个，失败 {len(fail)} 个")
+            _warn(self, "失败：\n\n" + "\n".join(fail[:8]))
         else:
-            var.set(f"已上传 {n_ok[0]} 个文件")
-        root.after(1200, root.destroy)
-
-    threading.Thread(target=work, daemon=True).start()
-    root.mainloop()
+            self.lab.setText(f"已上传 {ok} 个文件")
+        QTimer.singleShot(1200, QApplication.instance().quit)
 
 
 def run_update_mode() -> int:
@@ -841,19 +1117,23 @@ def main(argv: list[str]) -> int:
             return 0
         if argv and argv[0] == "--update":
             return run_update_mode()
-        if argv:
-            run_upload_mode(argv)
-        else:
-            root = tk.Tk()
-            App(root)
-            root.mainloop()
-    except Exception:  # noqa: BLE001
-        log("FATAL " + traceback.format_exc())
+        app = QApplication(sys.argv)
+        app.setStyle("Fusion")
+        app.setStyleSheet(QSS)
+        app.setApplicationName(APP_NAME)
         try:
-            messagebox.showerror(APP_NAME, traceback.format_exc()[-800:])
+            app.setFont(QFont("Segoe UI", 10))
         except Exception:
             pass
-    return 0
+        if argv:
+            win = UploadWindow(argv)
+        else:
+            win = MainWindow()
+        win.show()
+        return app.exec()
+    except Exception:  # noqa: BLE001
+        log("FATAL " + traceback.format_exc())
+        return 1
 
 
 if __name__ == "__main__":

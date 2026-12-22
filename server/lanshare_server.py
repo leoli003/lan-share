@@ -32,7 +32,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
-VERSION = "1.2"
+VERSION = "1.3"
 READ_BLOCK = 256 * 1024
 MAX_JSON_BODY = 8 * 1024 * 1024  # text notes: generous but bounded
 DEFAULT_CHUNK = 4 * 1024 * 1024

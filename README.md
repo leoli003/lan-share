@@ -20,7 +20,7 @@ Windows 和 Android 两个客户端都能**上传、查看（最新在前）、�
 
 | | Windows 客户端 | Android App |
 |---|---|---|
-| 上传文件 | **把文件拖到 `LanShare.exe` 图标上即上传**；也可打开窗口点「上传文件」 | 任意 App 的「分享」→ 选 LanShare；也可点「上传文件」 |
+| 上传文件 | **把文件拖到 `LanShare.exe` 图标上、或直接拖进窗口**即上传；也可点「上传文件」 | 任意 App 的「分享」→ 选 LanShare；也可点「上传文件」 |
 | 发送文字 | 窗口里「新建文字」 | 「新建文字」，或从别的 App 分享纯文本过来 |
 | 查看列表 | 双击 exe 打开窗口，最新在前 | 打开 App，最新在前 |
 | 下载 | 窗口里选中「下载 / 查看」 | 点条目 → 下载到系统「下载」目录 |
@@ -39,13 +39,13 @@ Windows 和 Android 两个客户端都能**上传、查看（最新在前）、�
 
 ```
 server/lanshare_server.py   服务端（纯 Python 标准库 + SQLite，无第三方依赖）
-windows/lanshare_win.py     Windows 客户端（纯标准库 + tkinter）
+windows/lanshare_win.py     Windows 客户端（PySide6 / Qt，深色现代界面 + 拖拽上传）
 android/                    Android 客户端（纯 Java，无 AndroidX/Compose）
 deploy/install.sh           把服务端装成 systemd --user 服务
 deploy/lan-share.service.in 服务单元模板
 deploy/publish.py           把客户端构建产物发布到 dist/ 并生成/更新 manifest.json
 windows/_ver.py             Windows 客户端版本号（单一来源）
-windows/build_exe.ps1       一键打包 exe（可 -Version 指定版本）
+windows/build_exe.ps1       一键打包 exe（可 -Version 指定版本；依赖 PySide6-Essentials）
 ```
 
 ## 服务端
